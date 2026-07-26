@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+from collections.abc import Sequence
+from pathlib import Path
+
+import cv2
+
+from size_estimator.acquisition.camera import ImageCameraSource, OpenCVCameraSource
+from size_estimator.acquisition.mock_distance_sensor import MockDistanceSensor
+from size_estimator.acquisition.serial_distance_sensor import SerialDistanceSensor
+from size_estimator.calibration.calibration_loader import load_calibration
+from size_estimator.config import AppConfig, load_config
+from size_estimator.domain.interfaces import CameraSource, DistanceSensor, ObjectSegmenter
+from size_estimator.domain.models import PipelineFrameResult
+from size_estimator.pipeline.measurement_pipeline import MeasurementPipeline
+from size_estimator.vision.mock_segmenter import MockSegmenter
+from size_estimator.vision.yolo_segmenter import YoloSegmenter
+
+LOGGER = logging.getLogger(__name__)
+IMAGE_SUFFIXES = {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff"}
+
+
+def create_camera(config: AppConfig) -> CameraSource:
+    source_path = config.camera.source_path
+    if config.runtime.mode == "mock" and source_path is None:
+        return ImageCameraSource(None, config.camera.width, config.camera.height)
+    if source_path is not None and source_path.suffix.lower() in IMAGE_SUFFIXES:
+        return ImageCameraSource(source_path, config.camera.width, config.camera.height)
+    source: int | str = str(source_path) if source_path is not None else config.camera.index
+    return OpenCVCameraSource(source, config.camera.width, config.camera.height)
+
+
+def create_distance_sensor(config: AppConfig) -> DistanceSensor:
+    if config.runtime.mode == "mock":
+        return MockDistanceSensor(config.mock.distance_mm)
+    return SerialDistanceSensor(
+        port=config.serial.port,
+        baud_rate=config.serial.baud_rate,
+        timeout_seconds=config.serial.timeout_seconds,
+        min_distance_mm=config.serial.min_distance_mm,
+        max_distance_mm=config.serial.max_distance_mm,
+        median_window=config.serial.median_window,
+        stale_after_seconds=config.serial.stale_after_seconds,
+    )
+
+
+def create_segmenter(config: AppConfig) -> ObjectSegmenter:
+    if config.segmentation.backend == "mock":
+        return MockSegmenter()
+    return YoloSegmenter(
+        model_path=config.segmentation.model_path,
+        confidence_threshold=config.segmentation.confidence_threshold,
+        device=config.segmentation.device,
+    )
+
+
+def run_once(config: AppConfig) -> PipelineFrameResult:
+    intrinsics = load_calibration(config.calibration.file_path)
+    pipeline = MeasurementPipeline(
+        camera=create_camera(config),
+        distance_sensor=create_distance_sensor(config),
+        segmenter=create_segmenter(config),
+        intrinsics=intrinsics,
+        serial_config=config.serial,
+        mask_config=config.mask,
+        quadtree_config=config.quadtree,
+    )
+    pipeline.open()
+    try:
+        return pipeline.process_frame()
+    finally:
+        pipeline.close()
+
+
+def save_result(
+    result: PipelineFrameResult,
+    output_directory: Path,
+    save_annotated_frame: bool,
+    save_json: bool,
+) -> tuple[Path | None, Path | None]:
+    output_directory.mkdir(parents=True, exist_ok=True)
+    stamp = result.measurement.timestamp.strftime("%Y%m%dT%H%M%S_%fZ")
+    image_path = output_directory / f"measurement_{stamp}.png" if save_annotated_frame else None
+    json_path = output_directory / f"measurement_{stamp}.json" if save_json else None
+    if image_path is not None and not cv2.imwrite(str(image_path), result.annotated_frame):
+        raise OSError(f"Unable to write annotated frame: {image_path}")
+    if json_path is not None:
+        json_path.write_text(
+            json.dumps(result.measurement.to_dict(), indent=2),
+            encoding="utf-8",
+        )
+    return image_path, json_path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Estimate planar object size from a frame")
+    parser.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
+    parser.add_argument("--mode", choices=("mock", "hardware"))
+    parser.add_argument("--display", action="store_true")
+    parser.add_argument("--no-save", action="store_true")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    config = load_config(args.config)
+    runtime_updates: dict[str, object] = {}
+    if args.mode is not None:
+        runtime_updates["mode"] = args.mode
+    if args.display:
+        runtime_updates["display"] = True
+    if args.no_save:
+        runtime_updates["save_annotated_frame"] = False
+        runtime_updates["save_json"] = False
+    if runtime_updates:
+        config = config.model_copy(
+            update={"runtime": config.runtime.model_copy(update=runtime_updates)}
+        )
+
+    LOGGER.info("Running one measurement in %s mode", config.runtime.mode)
+    result = run_once(config)
+    measurement = result.measurement
+    print(f"Valid: {measurement.is_valid}")
+    print(f"Distance: {measurement.distance_mm:.2f} mm")
+    print(f"Width: {measurement.estimated_width_mm:.2f} mm")
+    print(f"Height: {measurement.estimated_height_mm:.2f} mm")
+    print(f"Visible mask area: {measurement.visible_area_mm2:.2f} mm^2")
+    print(f"Weighted quadtree area: {measurement.quadtree_area_mm2:.2f} mm^2")
+    print(f"Adaptive cells: {len(measurement.accepted_quadtree_cells)}")
+    for warning in measurement.warnings:
+        print(f"Warning: {warning}")
+
+    if config.runtime.save_annotated_frame or config.runtime.save_json:
+        image_path, json_path = save_result(
+            result,
+            config.runtime.output_directory,
+            save_annotated_frame=config.runtime.save_annotated_frame,
+            save_json=config.runtime.save_json,
+        )
+        if image_path is not None:
+            print(f"Annotated frame: {image_path}")
+        if json_path is not None:
+            print(f"JSON result: {json_path}")
+
+    if config.runtime.display:
+        cv2.imshow("Vision and laser size estimator", result.annotated_frame)
+        cv2.waitKey(0)
+        cv2.destroyAllWindows()
+    return 0 if measurement.is_valid else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

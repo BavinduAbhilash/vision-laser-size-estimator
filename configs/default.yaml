@@ -1,0 +1,46 @@
+runtime:
+  mode: mock
+  display: false
+  save_annotated_frame: true
+  save_json: true
+  output_directory: data/outputs
+
+camera:
+  index: 0
+  source_path: null
+  width: 1280
+  height: 720
+
+calibration:
+  file_path: configs/calibration.example.yaml
+
+segmentation:
+  backend: mock
+  model_path: models/yolo-seg.pt
+  confidence_threshold: 0.5
+  device: cpu
+
+serial:
+  port: null
+  baud_rate: 115200
+  timeout_seconds: 1.0
+  min_distance_mm: 50.0
+  max_distance_mm: 5000.0
+  median_window: 5
+  stale_after_seconds: 2.0
+
+mock:
+  distance_mm: 600.0
+
+mask:
+  morphology_kernel_size: 5
+  opening_iterations: 1
+  closing_iterations: 1
+
+quadtree:
+  target_cell_size_mm: 12.0
+  min_pixel_cell_size: 3
+  max_pixel_cell_size: 96
+  maximum_depth: 9
+  outside_threshold: 0.001
+  inside_threshold: 0.999

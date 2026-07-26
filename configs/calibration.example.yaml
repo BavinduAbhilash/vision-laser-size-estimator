@@ -1,0 +1,12 @@
+image_width: 1280
+image_height: 720
+fx: 1000.0
+fy: 1000.0
+cx: 640.0
+cy: 360.0
+distortion_coefficients: [0.0, 0.0, 0.0, 0.0, 0.0]
+reprojection_error: 0.0
+checkerboard_columns: 9
+checkerboard_rows: 6
+checker_square_size_mm: 25.0
+laser_distance_offset_mm: 0.0

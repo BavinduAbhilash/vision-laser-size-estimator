@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+import numpy as np
+from numpy.typing import NDArray
+
+UInt8Image = NDArray[np.uint8]
+Float64Array = NDArray[np.float64]
+
+
+@dataclass(frozen=True, slots=True)
+class CameraIntrinsics:
+    image_width: int
+    image_height: int
+    fx: float
+    fy: float
+    cx: float
+    cy: float
+    distortion_coefficients: tuple[float, ...]
+    reprojection_error: float
+    checkerboard_columns: int
+    checkerboard_rows: int
+    checker_square_size_mm: float
+    laser_distance_offset_mm: float = 0.0
+
+    @property
+    def camera_matrix(self) -> Float64Array:
+        return np.array(
+            [[self.fx, 0.0, self.cx], [0.0, self.fy, self.cy], [0.0, 0.0, 1.0]],
+            dtype=np.float64,
+        )
+
+    @property
+    def distortion_array(self) -> Float64Array:
+        return np.asarray(self.distortion_coefficients, dtype=np.float64)
+
+
+@dataclass(frozen=True, slots=True)
+class DistanceReading:
+    timestamp: datetime
+    distance_mm: float
+    is_stale: bool = False
+    is_valid: bool = True
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class SegmentationResult:
+    mask: UInt8Image
+    confidence: float
+    class_id: int | None = None
+    class_name: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RectangleCell:
+    x: int
+    y: int
+    width: int
+    height: int
+    depth: int
+    coverage_ratio: float
+    is_partial: bool
+
+    @property
+    def weighted_pixel_area(self) -> float:
+        return self.width * self.height * self.coverage_ratio
+
+
+@dataclass(frozen=True, slots=True)
+class MeasurementResult:
+    timestamp: datetime
+    distance_mm: float
+    estimated_width_mm: float
+    estimated_height_mm: float
+    visible_area_mm2: float
+    quadtree_area_mm2: float
+    mask_pixel_count: int
+    segmentation_confidence: float
+    accepted_quadtree_cells: tuple[RectangleCell, ...]
+    warnings: tuple[str, ...]
+    is_valid: bool
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "timestamp": self.timestamp.isoformat(),
+            "distance_mm": self.distance_mm,
+            "estimated_width_mm": self.estimated_width_mm,
+            "estimated_height_mm": self.estimated_height_mm,
+            "visible_area_mm2": self.visible_area_mm2,
+            "quadtree_area_mm2": self.quadtree_area_mm2,
+            "mask_pixel_count": self.mask_pixel_count,
+            "segmentation_confidence": self.segmentation_confidence,
+            "accepted_quadtree_cells": [
+                {
+                    "x": cell.x,
+                    "y": cell.y,
+                    "width": cell.width,
+                    "height": cell.height,
+                    "depth": cell.depth,
+                    "coverage_ratio": cell.coverage_ratio,
+                    "is_partial": cell.is_partial,
+                }
+                for cell in self.accepted_quadtree_cells
+            ],
+            "warnings": list(self.warnings),
+            "is_valid": self.is_valid,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PipelineFrameResult:
+    source_frame: UInt8Image
+    undistorted_frame: UInt8Image
+    annotated_frame: UInt8Image
+    distance: DistanceReading
+    segmentation: SegmentationResult
+    measurement: MeasurementResult

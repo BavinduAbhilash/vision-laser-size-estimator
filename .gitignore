@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.env
+data/calibration/*
+!data/calibration/.gitkeep
+data/samples/*
+!data/samples/.gitkeep
+data/outputs/*
+!data/outputs/.gitkeep
+models/*
+!models/README.md
