@@ -33,6 +33,10 @@ They are applied to the undistorted frame and its segmentation mask.
 flowchart LR
     Camera[CameraSource] --> Sync[MeasurementSynchronizer]
     Laser[DistanceSensor] --> Sync
+    SimWorld[Deterministic simulation world] -.-> SimCamera[Simulated camera]
+    SimWorld -.-> SimLaser[TCP laser simulator]
+    SimCamera -. CameraSource .-> Camera
+    SimLaser -. socket serial protocol .-> Laser
     Sync --> Undistort[Calibration and undistortion]
     Undistort --> Segmenter[ObjectSegmenter]
     Segmenter --> Mask[Cleaned primary mask]
@@ -90,6 +94,64 @@ To display the result as well as save it:
 ```powershell
 py -m uv run python scripts/run_demo.py --display
 ```
+
+## Hardware simulation
+
+The hardware simulator exercises the production-facing interfaces without physical equipment.
+A shared monotonic world controls both object scale in a calibrated synthetic camera and the
+laser's true distance. The laser simulator exposes a TCP byte stream consumed by PySerial's
+`socket://` transport, so serial framing, malformed-line rejection, range checks, timeouts,
+stale detection, and median filtering use the same implementation as a COM device.
+
+Run the synchronized nominal scenario:
+
+```powershell
+py -m uv run python scripts/run_hardware_simulation.py --config configs/hardware-simulation.yaml
+```
+
+Run the deterministic fault scenario:
+
+```powershell
+py -m uv run python scripts/run_hardware_simulation.py --config configs/hardware-simulation-faults.yaml
+```
+
+The fault profile combines a moving distance, camera noise and dropped frames, laser bias,
+Gaussian noise, malformed messages, dropped samples, and outliers. Every run is reproducible
+from `simulation.seed`. The session continues through scheduled camera faults and records:
+
+- expected and measured distance for every frame;
+- measurement validity, dimensions, area, warnings, and transport errors;
+- client connections, generated/valid/malformed/dropped/outlier samples, forced disconnects,
+  and bytes sent;
+- selected annotated frames and a timestamped JSON session report.
+
+Each scenario also has machine-readable acceptance gates for minimum valid-frame fraction,
+maximum mean absolute distance error, and maximum mean dimension error. The runner exits with
+status `2` when those criteria fail, making the simulation suitable for automated regression
+checks. Fault scenarios can intentionally use wider limits than nominal calibration checks.
+
+Key controls live under `simulation.distance`, `simulation.camera`, and `simulation.laser`.
+Set any `*_every_n_*` value to zero to disable that fault. Set the laser port to `0` in tests
+or programmatic runs to request an available operating-system port. A nonzero
+`disconnect_after_samples` forces repeatable transport disconnects; the session runner records
+the failed frame and reconnects the real serial adapter for subsequent frames.
+
+For two-process protocol testing, start only the virtual laser in one terminal:
+
+```powershell
+py -m uv run python scripts/simulate_distance_sensor.py --config configs/hardware-simulation.yaml
+```
+
+Then connect the regular application from another terminal:
+
+```powershell
+py -m uv run size-estimator --config configs/hardware-simulation.yaml --mode simulation
+```
+
+Use the synchronized runner for dynamic-distance accuracy tests because it shares one clock
+between camera and laser. The standalone server is useful for firmware-host protocol testing,
+serial diagnostics, and static-distance scenarios. It can stop automatically with
+`--duration-seconds 30`.
 
 ## Camera test
 
@@ -169,7 +231,9 @@ py -m uv run size-estimator --config configs/hardware.yaml --mode hardware --dis
 
 The first hardware integration should verify camera resolution and calibration, confirm laser
 spot alignment on a known flat target, and measure a traceable reference rectangle at several
-distances before evaluating model segmentation.
+distances before evaluating model segmentation. Simulation validates software behavior and
+fault recovery, but it does not model electrical timing, lens manufacturing variation, laser
+beam divergence, rolling shutter, USB driver behavior, or MCU scheduling jitter.
 
 ## Quality checks
 
@@ -195,9 +259,10 @@ src/size_estimator/
   domain/                   Protocols and typed result models
   geometry/                 Pinhole projection, mask measurement, quadtree
   pipeline/                 Ordered end-to-end measurement flow
+  simulation/               Shared world, camera, TCP laser, telemetry, session runner
   vision/                   Mock/YOLO segmenters and mask cleanup
   visualization/            Segmentation, cells, and measurement overlay
-tests/                      Deterministic unit and mock integration tests
+tests/                      Deterministic unit, mock, serial, and simulation tests
 ```
 
 ## Future depth support

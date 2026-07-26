@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class RuntimeConfig(BaseModel):
-    mode: Literal["mock", "hardware"] = "mock"
+    mode: Literal["mock", "simulation", "hardware"] = "mock"
     display: bool = False
     save_annotated_frame: bool = True
     save_json: bool = True
@@ -54,6 +54,70 @@ class MockConfig(BaseModel):
     distance_mm: float = Field(default=600.0, gt=0.0)
 
 
+class DistanceProfileConfig(BaseModel):
+    waveform: Literal["static", "sine", "triangle"] = "static"
+    base_distance_mm: float = Field(default=600.0, gt=0.0)
+    amplitude_mm: float = Field(default=0.0, ge=0.0)
+    period_seconds: float = Field(default=8.0, gt=0.0)
+    min_distance_mm: float = Field(default=100.0, gt=0.0)
+    max_distance_mm: float = Field(default=3000.0, gt=0.0)
+
+    @model_validator(mode="after")
+    def validate_profile(self) -> DistanceProfileConfig:
+        if self.max_distance_mm <= self.min_distance_mm:
+            raise ValueError("Distance profile maximum must exceed its minimum")
+        if not self.min_distance_mm <= self.base_distance_mm <= self.max_distance_mm:
+            raise ValueError("Base distance must be inside the profile limits")
+        return self
+
+
+class SimulatedCameraConfig(BaseModel):
+    object_width_mm: float = Field(default=220.0, gt=0.0)
+    object_height_mm: float = Field(default=160.0, gt=0.0)
+    gaussian_noise_std: float = Field(default=1.5, ge=0.0)
+    exposure_jitter_fraction: float = Field(default=0.04, ge=0.0, le=0.5)
+    blur_kernel_size: int = Field(default=3, ge=1)
+    motion_fraction: float = Field(default=0.04, ge=0.0, le=0.4)
+    motion_period_frames: int = Field(default=60, gt=0)
+    dropout_every_n_frames: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def validate_blur_kernel(self) -> SimulatedCameraConfig:
+        if self.blur_kernel_size % 2 == 0:
+            raise ValueError("Simulated camera blur_kernel_size must be odd")
+        return self
+
+
+class SimulatedLaserConfig(BaseModel):
+    host: str = "127.0.0.1"
+    port: int = Field(default=7000, ge=0, le=65535)
+    sample_rate_hz: float = Field(default=30.0, gt=0.0, le=1000.0)
+    gaussian_noise_std_mm: float = Field(default=1.0, ge=0.0)
+    bias_mm: float = 0.0
+    malformed_every_n_samples: int = Field(default=0, ge=0)
+    dropout_every_n_samples: int = Field(default=0, ge=0)
+    outlier_every_n_samples: int = Field(default=0, ge=0)
+    outlier_amount_mm: float = 250.0
+    disconnect_after_samples: int = Field(default=0, ge=0)
+
+
+class SimulationAcceptanceConfig(BaseModel):
+    minimum_valid_fraction: float = Field(default=0.95, ge=0.0, le=1.0)
+    max_mean_absolute_distance_error_mm: float = Field(default=8.0, ge=0.0)
+    max_mean_dimension_relative_error: float = Field(default=0.1, ge=0.0)
+
+
+class HardwareSimulationConfig(BaseModel):
+    seed: int = 2026
+    frame_count: int = Field(default=20, gt=0)
+    frame_interval_seconds: float = Field(default=0.1, ge=0.0)
+    save_every_n_frames: int = Field(default=5, ge=0)
+    distance: DistanceProfileConfig = DistanceProfileConfig()
+    camera: SimulatedCameraConfig = SimulatedCameraConfig()
+    laser: SimulatedLaserConfig = SimulatedLaserConfig()
+    acceptance: SimulationAcceptanceConfig = SimulationAcceptanceConfig()
+
+
 class MaskConfig(BaseModel):
     morphology_kernel_size: int = Field(default=5, ge=1)
     opening_iterations: int = Field(default=1, ge=0)
@@ -96,6 +160,7 @@ class AppConfig(BaseSettings):
     segmentation: SegmentationConfig = SegmentationConfig()
     serial: SerialConfig = SerialConfig()
     mock: MockConfig = MockConfig()
+    simulation: HardwareSimulationConfig = HardwareSimulationConfig()
     mask: MaskConfig = MaskConfig()
     quadtree: QuadtreeConfig = QuadtreeConfig()
 

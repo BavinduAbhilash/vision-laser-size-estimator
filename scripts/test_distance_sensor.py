@@ -10,7 +10,7 @@ from size_estimator.main import create_distance_sensor
 def main() -> int:
     parser = argparse.ArgumentParser(description="Read the configured distance sensor")
     parser.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
-    parser.add_argument("--mode", choices=("mock", "hardware"))
+    parser.add_argument("--mode", choices=("mock", "simulation", "hardware"))
     parser.add_argument("--samples", type=int, default=5)
     args = parser.parse_args()
 

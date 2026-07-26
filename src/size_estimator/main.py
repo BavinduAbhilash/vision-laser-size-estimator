@@ -14,8 +14,10 @@ from size_estimator.acquisition.serial_distance_sensor import SerialDistanceSens
 from size_estimator.calibration.calibration_loader import load_calibration
 from size_estimator.config import AppConfig, load_config
 from size_estimator.domain.interfaces import CameraSource, DistanceSensor, ObjectSegmenter
-from size_estimator.domain.models import PipelineFrameResult
+from size_estimator.domain.models import CameraIntrinsics, PipelineFrameResult
 from size_estimator.pipeline.measurement_pipeline import MeasurementPipeline
+from size_estimator.simulation.simulated_camera import SimulatedCameraSource
+from size_estimator.simulation.world import SimulationWorld
 from size_estimator.vision.mock_segmenter import MockSegmenter
 from size_estimator.vision.yolo_segmenter import YoloSegmenter
 
@@ -23,8 +25,19 @@ LOGGER = logging.getLogger(__name__)
 IMAGE_SUFFIXES = {".bmp", ".jpeg", ".jpg", ".png", ".tif", ".tiff"}
 
 
-def create_camera(config: AppConfig) -> CameraSource:
+def create_camera(
+    config: AppConfig,
+    intrinsics: CameraIntrinsics | None = None,
+) -> CameraSource:
     source_path = config.camera.source_path
+    if config.runtime.mode == "simulation":
+        resolved_intrinsics = intrinsics or load_calibration(config.calibration.file_path)
+        return SimulatedCameraSource(
+            SimulationWorld(config.simulation.distance),
+            resolved_intrinsics,
+            config.simulation.camera,
+            config.simulation.seed,
+        )
     if config.runtime.mode == "mock" and source_path is None:
         return ImageCameraSource(None, config.camera.width, config.camera.height)
     if source_path is not None and source_path.suffix.lower() in IMAGE_SUFFIXES:
@@ -60,7 +73,7 @@ def create_segmenter(config: AppConfig) -> ObjectSegmenter:
 def run_once(config: AppConfig) -> PipelineFrameResult:
     intrinsics = load_calibration(config.calibration.file_path)
     pipeline = MeasurementPipeline(
-        camera=create_camera(config),
+        camera=create_camera(config, intrinsics),
         distance_sensor=create_distance_sensor(config),
         segmenter=create_segmenter(config),
         intrinsics=intrinsics,
@@ -98,7 +111,7 @@ def save_result(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Estimate planar object size from a frame")
     parser.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
-    parser.add_argument("--mode", choices=("mock", "hardware"))
+    parser.add_argument("--mode", choices=("mock", "simulation", "hardware"))
     parser.add_argument("--display", action="store_true")
     parser.add_argument("--no-save", action="store_true")
     return parser

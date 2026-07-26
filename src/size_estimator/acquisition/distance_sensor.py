@@ -14,6 +14,9 @@ class MedianDistanceFilter:
         self._samples.append(value)
         return float(median(self._samples))
 
+    def clear(self) -> None:
+        self._samples.clear()
+
     @property
     def sample_count(self) -> int:
         return len(self._samples)

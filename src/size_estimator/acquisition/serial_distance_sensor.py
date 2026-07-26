@@ -39,14 +39,16 @@ class SerialDistanceSensor:
         self._max_distance_mm = max_distance_mm
         self._stale_after_seconds = stale_after_seconds
         self._filter = MedianDistanceFilter(median_window)
-        self._serial: serial.Serial | None = None
+        self._serial: serial.SerialBase | None = None
         self._last_valid: DistanceReading | None = None
 
     def open(self) -> None:
         if not self._port:
             raise ValueError("A serial port must be configured for hardware mode")
-        self._serial = serial.Serial(
-            port=self._port,
+        self._filter.clear()
+        self._last_valid = None
+        self._serial = serial.serial_for_url(
+            self._port,
             baudrate=self._baud_rate,
             timeout=min(self._timeout_seconds, 0.25),
         )
