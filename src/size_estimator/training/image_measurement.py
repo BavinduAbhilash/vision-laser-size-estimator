@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import math
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -17,6 +19,7 @@ from size_estimator.domain.interfaces import ObjectSegmenter
 from size_estimator.domain.models import CameraIntrinsics, UInt8Image
 from size_estimator.geometry.projection import physical_cell_size_to_pixels
 from size_estimator.pipeline.mask_measurement import measure_segmented_mask
+from size_estimator.training.openimages import largest_yolo_polygon
 from size_estimator.vision.hybrid_segmenter import HybridSegmenter
 from size_estimator.vision.mask_processing import clean_binary_mask, largest_component
 from size_estimator.vision.sam2_segmenter import Sam2Segmenter
@@ -76,6 +79,7 @@ class ImageMeasurementService:
         minimum_accepted_quality: float = 0.25,
         max_upload_bytes: int = DEFAULT_MAX_UPLOAD_BYTES,
         max_image_pixels: int = DEFAULT_MAX_IMAGE_PIXELS,
+        feedback_directory: Path = Path("data/feedback"),
         segmenter: ObjectSegmenter | None = None,
         intrinsics: CameraIntrinsics | None = None,
         mask_config: MaskConfig | None = None,
@@ -117,6 +121,7 @@ class ImageMeasurementService:
         self.minimum_accepted_quality = minimum_accepted_quality
         self.max_upload_bytes = max_upload_bytes
         self.max_image_pixels = max_image_pixels
+        self.feedback_directory = feedback_directory.resolve()
         self._base_intrinsics = intrinsics or load_calibration(calibration_path)
         self._segmenter: ObjectSegmenter
         if segmenter is None:
@@ -177,6 +182,7 @@ class ImageMeasurementService:
         self._model_loaded = False
         self._model_lock = threading.Lock()
         self._cache_lock = threading.Lock()
+        self._feedback_lock = threading.Lock()
         self._images: OrderedDict[str, _StoredSegmentation] = OrderedDict()
         self._renders: OrderedDict[str, bytes] = OrderedDict()
 
@@ -210,6 +216,8 @@ class ImageMeasurementService:
             "min_cell_size_mm": MIN_CELL_SIZE_MM,
             "max_cell_size_mm": MAX_CELL_SIZE_MM,
             "max_upload_bytes": self.max_upload_bytes,
+            "feedback_directory": str(self.feedback_directory),
+            "feedback_count": self._feedback_count(),
             "calibration": {
                 "path": str(self.calibration_path),
                 "image_width": calibration.image_width,
@@ -383,6 +391,84 @@ class ImageMeasurementService:
                 self._renders.move_to_end(render_id)
             return payload
 
+    def save_feedback(self, image_id: str, split: str) -> dict[str, Any]:
+        """Persist a user-approved image and mask as a supervised YOLO example."""
+        if split not in {"train", "val", "test"}:
+            raise ImageMeasurementError("Feedback split must be train, val, or test.")
+        with self._cache_lock:
+            stored = self._images.get(image_id)
+            if stored is not None:
+                self._images.move_to_end(image_id)
+        if stored is None:
+            raise ImageMeasurementError(
+                "Uploaded image expired; upload it again before approving its mask.",
+                status_code=404,
+            )
+        if not np.any(stored.mask):
+            raise ImageMeasurementError("A non-empty object mask is required before approval.")
+        polygon = largest_yolo_polygon(stored.mask)
+        if polygon is None:
+            raise ImageMeasurementError(
+                "The approved mask is too small to become a training label."
+            )
+
+        with self._feedback_lock:
+            existing_split = self._feedback_split(image_id)
+            if existing_split is not None and existing_split != split:
+                raise ImageMeasurementError(
+                    f"This image is already assigned to the {existing_split} split.",
+                    status_code=409,
+                )
+            paths = self._feedback_paths(image_id, split)
+            for path in paths.values():
+                path.parent.mkdir(parents=True, exist_ok=True)
+            image_ok, image_bytes = cv2.imencode(".png", stored.frame)
+            mask_ok, mask_bytes = cv2.imencode(".png", stored.mask)
+            if not image_ok or not mask_ok:
+                raise ImageMeasurementError("Could not encode the approved training example.")
+            paths["image"].write_bytes(image_bytes.tobytes())
+            paths["mask"].write_bytes(mask_bytes.tobytes())
+            paths["label"].write_text(
+                "0 " + " ".join(f"{coordinate:.6f}" for coordinate in polygon) + "\n",
+                encoding="utf-8",
+            )
+            paths["metadata"].write_text(
+                json.dumps(
+                    {
+                        "image_id": image_id,
+                        "original_filename": stored.filename,
+                        "split": split,
+                        "approved_at": datetime.now(UTC).isoformat(),
+                        "model_source": stored.model_source,
+                        "confidence": stored.confidence,
+                        "quality_score": stored.quality_score,
+                        "selection_reason": stored.selection_reason,
+                        "image_width": int(stored.frame.shape[1]),
+                        "image_height": int(stored.frame.shape[0]),
+                        "mask_pixel_count": int(np.count_nonzero(stored.mask)),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            self._write_feedback_dataset_files()
+            feedback_count = self._feedback_count()
+        return {
+            "saved": True,
+            "updated": existing_split is not None,
+            "image_id": image_id,
+            "split": split,
+            "feedback_count": feedback_count,
+            "image": paths["image"].relative_to(self.feedback_directory).as_posix(),
+            "label": paths["label"].relative_to(self.feedback_directory).as_posix(),
+            "mask": paths["mask"].relative_to(self.feedback_directory).as_posix(),
+            "message": (
+                "Approved mask updated in the target-domain dataset."
+                if existing_split is not None
+                else "Approved mask saved to the target-domain dataset."
+            ),
+        }
+
     def _render(
         self,
         image_id: str,
@@ -527,6 +613,61 @@ class ImageMeasurementService:
                 f"Cell size must be between {MIN_CELL_SIZE_MM:.1f} mm and "
                 f"{MAX_CELL_SIZE_MM:.0f} mm."
             )
+
+    def _feedback_paths(self, image_id: str, split: str) -> dict[str, Path]:
+        return {
+            "image": self.feedback_directory / "images" / split / f"{image_id}.png",
+            "label": self.feedback_directory / "labels" / split / f"{image_id}.txt",
+            "mask": self.feedback_directory / "masks" / split / f"{image_id}.png",
+            "metadata": self.feedback_directory / "metadata" / split / f"{image_id}.json",
+        }
+
+    def _feedback_split(self, image_id: str) -> str | None:
+        for split in ("train", "val", "test"):
+            if self._feedback_paths(image_id, split)["metadata"].is_file():
+                return split
+        return None
+
+    def _feedback_count(self) -> int:
+        metadata = self.feedback_directory / "metadata"
+        return sum(1 for path in metadata.rglob("*.json") if path.is_file())
+
+    def _write_feedback_dataset_files(self) -> None:
+        for split in ("train", "val", "test"):
+            (self.feedback_directory / "images" / split).mkdir(parents=True, exist_ok=True)
+            (self.feedback_directory / "labels" / split).mkdir(parents=True, exist_ok=True)
+        dataset = (
+            f"path: {self.feedback_directory.as_posix()}\n"
+            "train: images/train\n"
+            "val: images/val\n"
+            "test: images/test\n"
+            "names:\n"
+            "  0: object\n"
+        )
+        (self.feedback_directory / "dataset.yaml").write_text(dataset, encoding="utf-8")
+        split_counts = {
+            split: sum(
+                1
+                for path in (self.feedback_directory / "metadata" / split).glob("*.json")
+                if path.is_file()
+            )
+            for split in ("train", "val", "test")
+        }
+        (self.feedback_directory / "source_manifest.json").write_text(
+            json.dumps(
+                {
+                    "source": "User-approved target-domain masks from the localhost UI",
+                    "split_counts": split_counts,
+                    "training_class": "object",
+                    "notes": [
+                        "Only explicitly approved masks are stored.",
+                        "Keep test examples held out from training and threshold selection.",
+                    ],
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
     @staticmethod
     def _trim_cache(cache: OrderedDict[str, Any], maximum_size: int) -> None:

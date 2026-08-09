@@ -106,6 +106,9 @@ DASHBOARD_HTML = r"""<!doctype html>
       cursor:not-allowed;opacity:.45}.download{background:#172b43;color:var(--text);border:1px solid var(--line)}.download[hidden]{display:none}
     .correction{width:100%;margin-top:9px;background:#10253b;color:var(--text);border:1px solid #315273}.correction:disabled{
       cursor:not-allowed;opacity:.42}.measurement-stage img.selecting{cursor:crosshair;outline:2px solid var(--cyan);outline-offset:-2px}
+    .feedback-row{display:grid;grid-template-columns:130px 1fr;gap:9px;margin-top:9px}.feedback-row select{margin:0;
+      background:#07111f;color:var(--text);border:1px solid #315273;border-radius:9px;padding:10px}.feedback-note{margin-top:7px;
+      color:var(--muted);font-size:11px;line-height:1.4}
     .measure-status{min-height:21px;margin:12px 0;color:var(--muted)}.measure-status.busy{color:var(--cyan)}.measure-status.failed{color:#ff9aac}
     .measure-result-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}.measure-result{background:#07111f;border-radius:10px;padding:11px;
       min-width:0}.measure-result span,.measure-result small{display:block;color:var(--muted);font-size:11px}.measure-result b{display:block;
@@ -141,6 +144,10 @@ DASHBOARD_HTML = r"""<!doctype html>
         <div class="button-row"><button id="analyzeButton" class="primary" type="button" disabled data-testid="analyze-upload">Identify main object &amp; measure</button>
           <a id="downloadMeasurement" class="download" href="#" download="object-measurement.jpg" hidden>Download</a></div>
         <button id="refineButton" class="correction" type="button" disabled>Correct mask: click the main object</button>
+        <div class="feedback-row"><select id="feedbackSplit" aria-label="Target dataset split">
+          <option value="train">Training</option><option value="val">Validation</option><option value="test">Final test</option></select>
+          <button id="approveButton" class="correction" type="button" disabled data-testid="approve-mask">Approve mask for learning</button></div>
+        <div id="feedbackStatus" class="feedback-note">Correct an outline if needed, then approve it. Final-test images must never be used for training.</div>
         <div id="measurementStatus" class="measure-status" role="status" aria-live="polite">Loading model configuration…</div>
         <div class="measure-result-grid" aria-live="polite">
           <div class="measure-result object-result"><span>Main object selected</span><b id="measuredObject">—</b><small id="measuredConfidence">Upload an image to run inference</small></div>
@@ -243,7 +250,7 @@ function drawProjection(){const meters=+$('distanceSlider').value,d=meters*1000,
   const markerX=xFor(d),markerY=p.t+ch*(1-Math.min(1,ideal/maxY));x.strokeStyle='#66e3a4';x.setLineDash([4,4]);
   x.beginPath();x.moveTo(markerX,p.t);x.lineTo(markerX,p.t+ch);x.stroke();x.setLineDash([]);x.fillStyle='#66e3a4';x.beginPath();x.arc(markerX,markerY,5,0,Math.PI*2);x.fill();
   x.fillStyle='#90a5c2';[[10,'0.01'],[100,'0.1'],[1000,'1'],[10000,'10']].forEach(([z,label])=>x.fillText(label+' m',xFor(z)-8,h-8));drawSample()}
-let selectedUpload=null,uploadedImageId=null,measurementRequest=0,remeasureTimer=null,modelReady=false,localPreviewUrl=null,pointCorrectionAvailable=false,refineMode=false;
+let selectedUpload=null,uploadedImageId=null,measurementRequest=0,remeasureTimer=null,modelReady=false,localPreviewUrl=null,pointCorrectionAvailable=false,refineMode=false,currentMaskAvailable=false;
 function measureDistance(){return +$('uploadDistanceInput').value}
 function measureCellSize(){return +$('uploadCellInput').value}
 function validMeasureControls(){const d=measureDistance(),c=measureCellSize();return Number.isFinite(d)&&d>=.01&&d<=10&&Number.isFinite(c)&&c>=.1&&c<=1000}
@@ -255,6 +262,7 @@ function showLocalPreview(file){if(localPreviewUrl)URL.revokeObjectURL(localPrev
 function renderMeasurement(result){uploadedImageId=result.image_id;$('measurementImage').src=result.annotated_url+'?v='+result.render_id;
   $('measurementImage').hidden=false;$('stageEmpty').hidden=true;$('downloadMeasurement').href=result.annotated_url;
   $('downloadMeasurement').download=result.filename.replace(/\.[^.]+$/,'')+'-measurement.jpg';$('downloadMeasurement').hidden=false;$('refineButton').disabled=!(uploadedImageId&&pointCorrectionAvailable);
+  currentMaskAvailable=result.mask_pixel_count>0;$('approveButton').disabled=!(uploadedImageId&&currentMaskAvailable);
   const source=result.model_source==='trained-yolo'?'trained YOLO':result.model_source==='yoloe-open-vocabulary-refinement'?'YOLOE open-vocabulary refinement':result.model_source==='sam2-box-refinement'?'SAM2 box refinement':result.model_source==='sam2-zero-shot-fallback'?'SAM2 zero-shot fallback':result.model_source==='sam2-point-prompt'||result.model_source==='sam2-point-selection'?'user-guided SAM2':result.model_source||'configured segmenter';
   if(result.detected){$('measuredObject').textContent=result.class_name||'object';$('measuredConfidence').textContent=(result.confidence*100).toFixed(1)+'% model score · '+(result.quality_score*100).toFixed(1)+'% quality · '+source;
     $('measuredWidth').textContent=formatLength(result.estimated_width_mm);$('measuredWidthAlt').textContent=(result.estimated_width_mm/10).toFixed(2)+' cm';
@@ -280,12 +288,13 @@ async function remeasureUpload(){if(!uploadedImageId||!validMeasureControls())re
   }catch(e){if(request===measurementRequest)setMeasureStatus(e.message,'failed')}}
 function scheduleRemeasure(){clearTimeout(remeasureTimer);if(uploadedImageId&&validMeasureControls())remeasureTimer=setTimeout(remeasureUpload,220)}
 function selectUpload(file){const allowed=['image/jpeg','image/png','image/webp'];if(!file)return;if(file.type&&!allowed.includes(file.type)){setMeasureStatus('Choose a JPEG, PNG, or WebP image.','failed');return}
-  selectedUpload=file;uploadedImageId=null;refineMode=false;$('measurementImage').classList.remove('selecting');$('refineButton').disabled=true;$('downloadMeasurement').hidden=true;$('analyzeButton').disabled=!modelReady;showLocalPreview(file);
+  selectedUpload=file;uploadedImageId=null;refineMode=false;currentMaskAvailable=false;$('measurementImage').classList.remove('selecting');$('refineButton').disabled=true;$('approveButton').disabled=true;$('approveButton').textContent='Approve mask for learning';$('downloadMeasurement').hidden=true;$('analyzeButton').disabled=!modelReady;showLocalPreview(file);
+  $('feedbackStatus').textContent='Correct an outline if needed, then approve it. Final-test images must never be used for training.';
   setMeasureStatus(file.name+' selected · starting real-model inference…','busy');analyzeSelected()}
 function syncUploadDistance(source){if(source==='range')$('uploadDistanceInput').value=(+$('uploadDistanceRange').value).toFixed(2);else if(Number.isFinite(measureDistance()))$('uploadDistanceRange').value=String(Math.max(.01,Math.min(10,measureDistance())));
   if(Number.isFinite(measureDistance()))$('uploadDistanceLabel').textContent=measureDistance().toFixed(2)+' m';scheduleRemeasure()}
 async function configureMeasurement(){try{const config=await responseJson(await fetch('/api/measurement/config',{cache:'no-store'}));modelReady=!!config.ready;
-  pointCorrectionAvailable=!!config.point_correction_available;setMeasureStatus(config.message,modelReady?'':'failed');$('analyzeButton').disabled=!(selectedUpload&&modelReady)}catch(e){modelReady=false;pointCorrectionAvailable=false;setMeasureStatus('Measurement service unavailable: '+e.message,'failed')}}
+  pointCorrectionAvailable=!!config.point_correction_available;setMeasureStatus(config.message,modelReady?'':'failed');if(!selectedUpload)$('feedbackStatus').textContent=(config.feedback_count||0)+' approved target-domain example(s) saved locally. Correct an outline if needed, then approve it.';$('analyzeButton').disabled=!(selectedUpload&&modelReady)}catch(e){modelReady=false;pointCorrectionAvailable=false;setMeasureStatus('Measurement service unavailable: '+e.message,'failed')}}
 function setRefineMode(enabled){refineMode=enabled&&!!uploadedImageId&&pointCorrectionAvailable;$('measurementImage').classList.toggle('selecting',refineMode);
   $('refineButton').textContent=refineMode?'Now click the main object in the image':'Correct mask: click the main object';if(refineMode)setMeasureStatus('Click one point inside the main object.','busy')}
 async function refineAtEvent(event){if(!refineMode||!uploadedImageId)return;const image=$('measurementImage'),rect=image.getBoundingClientRect(),nw=image.naturalWidth,nh=image.naturalHeight;
@@ -294,11 +303,14 @@ async function refineAtEvent(event){if(!refineMode||!uploadedImageId)return;cons
   const request=++measurementRequest;setRefineMode(false);$('refineButton').disabled=true;setMeasureStatus('SAM2 is tracing the object you clicked…','busy');
   try{const response=await fetch('/api/measurement/refine',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_id:uploadedImageId,x_fraction:x,y_fraction:y,distance_m:measureDistance(),cell_size_mm:measureCellSize()})});
     const result=await responseJson(response);if(request===measurementRequest)renderMeasurement(result)}catch(e){if(request===measurementRequest)setMeasureStatus(e.message,'failed')}finally{if(request===measurementRequest)$('refineButton').disabled=!(uploadedImageId&&pointCorrectionAvailable)}}
+async function approveFeedback(){if(!uploadedImageId||!currentMaskAvailable)return;const button=$('approveButton');button.disabled=true;
+  $('feedbackStatus').textContent='Saving the approved image and mask…';try{const response=await fetch('/api/measurement/feedback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_id:uploadedImageId,split:$('feedbackSplit').value})});
+    const result=await responseJson(response);$('feedbackStatus').textContent=result.message+' '+result.feedback_count+' approved example(s) saved.';button.textContent='Update approved mask'}catch(e){$('feedbackStatus').textContent=e.message}finally{button.disabled=!(uploadedImageId&&currentMaskAvailable)}}
 const dropZone=$('dropZone');$('uploadInput').addEventListener('change',event=>selectUpload(event.target.files?.[0]));dropZone.addEventListener('dragover',event=>{event.preventDefault();dropZone.classList.add('dragging')});
 dropZone.addEventListener('dragleave',()=>dropZone.classList.remove('dragging'));dropZone.addEventListener('drop',event=>{event.preventDefault();dropZone.classList.remove('dragging');selectUpload(event.dataTransfer?.files?.[0])});
 $('analyzeButton').addEventListener('click',analyzeSelected);$('uploadDistanceRange').addEventListener('input',()=>syncUploadDistance('range'));
 $('uploadDistanceInput').addEventListener('input',()=>syncUploadDistance('number'));$('uploadCellInput').addEventListener('input',scheduleRemeasure);
-$('refineButton').addEventListener('click',()=>setRefineMode(!refineMode));$('measurementImage').addEventListener('click',refineAtEvent);
+$('refineButton').addEventListener('click',()=>setRefineMode(!refineMode));$('measurementImage').addEventListener('click',refineAtEvent);$('approveButton').addEventListener('click',approveFeedback);
 async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error('Status request failed');const d=await r.json(),v=d.latest||{};
   const s=$('status');s.className='status '+d.state;s.querySelector('span:last-child').textContent=d.state_label;
   $('epoch').innerHTML=`${d.current_epoch} <small>/ ${d.total_epochs}</small>`;$('map50').textContent=pct(v.mask_map50);
@@ -711,6 +723,17 @@ def make_handler(
                         cell_size_mm,
                     )
                     self._send_json(result)
+                elif parsed.path == "/api/measurement/feedback":
+                    payload = self._read_body(16 * 1024)
+                    try:
+                        request = json.loads(payload)
+                        if not isinstance(request, dict):
+                            raise TypeError
+                        image_id = str(request["image_id"])
+                        split = str(request["split"])
+                    except (KeyError, TypeError, json.JSONDecodeError) as error:
+                        raise ImageMeasurementError("Invalid mask-approval request.") from error
+                    self._send_json(measurement_service.save_feedback(image_id, split))
                 else:
                     self._send_json({"error": "Endpoint not found."}, 404)
             except ImageMeasurementError as error:
@@ -855,6 +878,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--minimum-box-area-ratio", type=float, default=0.85)
     parser.add_argument("--maximum-box-area-ratio", type=float, default=1.2)
     parser.add_argument("--max-upload-mb", type=float, default=20.0)
+    parser.add_argument("--feedback-directory", type=Path, default=Path("data/feedback"))
     parser.add_argument("--open-browser", action="store_true")
     return parser
 
@@ -895,6 +919,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         minimum_box_refinement_area_ratio=args.minimum_box_area_ratio,
         maximum_box_refinement_area_ratio=args.maximum_box_area_ratio,
         max_upload_bytes=int(args.max_upload_mb * 1024 * 1024),
+        feedback_directory=args.feedback_directory,
     )
     server = ThreadingHTTPServer(
         (args.host, args.port),

@@ -36,6 +36,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--patience", type=int, default=30)
+    parser.add_argument(
+        "--optimizer",
+        choices=("auto", "Adam", "AdamW", "MuSGD", "NAdam", "RAdam", "RMSProp", "SGD"),
+        default="auto",
+    )
+    parser.add_argument(
+        "--learning-rate",
+        type=float,
+        help="Initial learning rate (lr0); set explicitly when fine-tuning a completed model",
+    )
+    parser.add_argument(
+        "--final-learning-rate-factor",
+        type=float,
+        help="Final learning-rate multiplier (lrf)",
+    )
+    parser.add_argument("--warmup-epochs", type=float, help="Warmup duration in epochs")
+    parser.add_argument(
+        "--close-mosaic",
+        type=int,
+        help="Disable mosaic augmentation for this many final epochs",
+    )
+    parser.add_argument("--cosine-learning-rate", action="store_true")
     parser.add_argument("--project", type=Path, default=Path("runs/segment"))
     parser.add_argument("--name", default="measured-object")
     parser.add_argument(
@@ -86,6 +108,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     _positive(parser, "--batch", args.batch)
     _nonnegative(parser, "--workers", args.workers)
     _nonnegative(parser, "--patience", args.patience)
+    if args.learning_rate is not None and args.learning_rate <= 0.0:
+        parser.error("--learning-rate must be positive")
+    if args.final_learning_rate_factor is not None and args.final_learning_rate_factor <= 0.0:
+        parser.error("--final-learning-rate-factor must be positive")
+    if args.warmup_epochs is not None and args.warmup_epochs < 0.0:
+        parser.error("--warmup-epochs must be non-negative")
+    if args.close_mosaic is not None and args.close_mosaic < 0:
+        parser.error("--close-mosaic must be non-negative")
 
     try:
         summary = validate_yolo_segmentation_dataset(
@@ -119,19 +149,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             summary.root,
             Path(temporary_directory) / "dataset.yaml",
         )
-        result: Any = model.train(
-            data=str(resolved_data),
-            epochs=args.epochs,
-            imgsz=args.image_size,
-            batch=args.batch,
-            device=args.device,
-            workers=args.workers,
-            patience=args.patience,
-            project=str(args.project.resolve()),
-            name=args.name,
-            plots=True,
-            resume=resume_checkpoint is not None,
-        )
+        train_options: dict[str, Any] = {
+            "data": str(resolved_data),
+            "epochs": args.epochs,
+            "imgsz": args.image_size,
+            "batch": args.batch,
+            "device": args.device,
+            "workers": args.workers,
+            "patience": args.patience,
+            "project": str(args.project.resolve()),
+            "name": args.name,
+            "plots": True,
+            "resume": resume_checkpoint is not None,
+            "optimizer": args.optimizer,
+            "cos_lr": args.cosine_learning_rate,
+        }
+        if args.learning_rate is not None:
+            train_options["lr0"] = args.learning_rate
+        if args.final_learning_rate_factor is not None:
+            train_options["lrf"] = args.final_learning_rate_factor
+        if args.warmup_epochs is not None:
+            train_options["warmup_epochs"] = args.warmup_epochs
+        if args.close_mosaic is not None:
+            train_options["close_mosaic"] = args.close_mosaic
+        result: Any = model.train(**train_options)
         save_dir = Path(result.save_dir)
         best_weights = save_dir / "weights" / "best.pt"
         if not best_weights.is_file():

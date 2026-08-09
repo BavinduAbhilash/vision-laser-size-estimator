@@ -337,10 +337,17 @@ loader stalls, while batch 24 fits a 6 GB RTX 4050 at 640 pixels in the tested e
 py -m uv run python scripts/train_segmentation.py --data data/openimages-generic/dataset.yaml --base-model models/base-seg.pt --output models/yolo-seg.pt --epochs 30 --image-size 640 --batch 24 --device 0 --workers 0 --patience 8 --project runs/segment --name openimages-generic-v1 --skip-distance-audit
 ```
 
-Resume an interrupted run with its full optimizer, scheduler, scaler, and EMA state:
+Resume an interrupted run that still has its full optimizer, scheduler, scaler, and EMA state:
 
 ```powershell
 py -m uv run python scripts/train_segmentation.py --data data/openimages-generic/dataset.yaml --resume runs/segment/openimages-generic-v1/weights/last.pt --output models/yolo-seg.pt --epochs 30 --image-size 640 --batch 24 --device 0 --workers 0 --patience 8 --project runs/segment --name openimages-generic-v1 --skip-distance-audit
+```
+
+Ultralytics strips optimizer state when a run finishes. Do not pass a completed stripped checkpoint
+to `--resume`; start an explicit low-rate fine-tune from its exported weights instead:
+
+```powershell
+py -m uv run python scripts/train_segmentation.py --data data/openimages-generic/dataset.yaml --base-model models/yolo-seg.pt --output models/yolo-seg-finetuned.pt --epochs 6 --image-size 640 --batch 24 --device 0 --workers 0 --patience 4 --optimizer MuSGD --learning-rate 0.0001 --final-learning-rate-factor 0.5 --warmup-epochs 0 --close-mosaic 6 --project runs/segment --name openimages-generic-finetune --skip-distance-audit
 ```
 
 #### Start the localhost demonstration
@@ -373,6 +380,28 @@ m and change the physical square side if needed. The annotated image, model sour
 confidence, geometry quality, width, height, visible area, projected square dimensions, and cell
 count update in the browser. Changing only distance reuses the detected mask instead of running
 inference again.
+
+After checking the outline, choose **Training**, **Validation**, or **Final test** and click
+**Approve mask for learning**. Approval is explicit: uploads are never saved automatically. The UI
+writes a lossless image, mask PNG, normalized YOLO polygon, and provenance metadata under
+`data/feedback`, together with a ready-to-use `dataset.yaml`. Correct the mask with a SAM2 click
+before approval when needed. The directory is gitignored because it can contain private camera
+images.
+
+Use training examples to adapt the model, validation examples for model and threshold choices, and
+final-test examples only for the final acceptance measurement. Once both training and validation
+contain representative approved images, a conservative target-domain fine-tune can be started with:
+
+```powershell
+py -m uv run python scripts/train_segmentation.py --data data/feedback/dataset.yaml --base-model models/yolo-seg.pt --output models/yolo-seg-target.pt --epochs 30 --image-size 640 --batch 8 --device 0 --workers 0 --patience 8 --optimizer AdamW --learning-rate 0.00005 --final-learning-rate-factor 0.2 --warmup-epochs 0.5 --close-mosaic 10 --project runs/segment --name target-feedback-v1 --skip-distance-audit
+```
+
+Do not replace `models/yolo-seg.pt` merely because training loss falls. Benchmark the candidate on
+at least 100 untouched, approved final-test images and adopt it only if the defined metric improves:
+
+```powershell
+py -m uv run python scripts/benchmark_segmentation.py --model models/yolo-seg-target.pt --dataset-root data/feedback --split test --sample-size 100 --device 0 --output models/yolo-seg-target-test.benchmark.json
+```
 
 To watch a different training run in the same UI:
 

@@ -41,6 +41,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sample-size", type=int, default=100)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--sam-image-size", type=int, default=1024)
+    parser.add_argument(
+        "--box-padding-fraction",
+        type=float,
+        default=0.0,
+        help="Expand each proposal box by this fraction of its width and height",
+    )
     parser.add_argument("--device", default="0")
     parser.add_argument(
         "--output",
@@ -85,15 +91,22 @@ def _choose_proposal(
     return _resize_bool_mask(selected.mask, width, height), source
 
 
-def _mask_bbox(mask: np.ndarray) -> list[float] | None:
+def _mask_bbox(mask: np.ndarray, padding_fraction: float) -> list[float] | None:
     rows, columns = np.nonzero(mask)
     if not rows.size:
         return None
+    height, width = mask.shape
+    x_min = int(columns.min())
+    x_max = int(columns.max())
+    y_min = int(rows.min())
+    y_max = int(rows.max())
+    padding_x = round((x_max - x_min + 1) * padding_fraction)
+    padding_y = round((y_max - y_min + 1) * padding_fraction)
     return [
-        float(columns.min()),
-        float(rows.min()),
-        float(columns.max()),
-        float(rows.max()),
+        float(max(0, x_min - padding_x)),
+        float(max(0, y_min - padding_y)),
+        float(min(width - 1, x_max + padding_x)),
+        float(min(height - 1, y_max + padding_y)),
     ]
 
 
@@ -142,6 +155,8 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("The box-refinement benchmark requires at least 100 images")
     if args.sam_image_size <= 0:
         raise ValueError("SAM image size must be positive")
+    if not 0.0 <= args.box_padding_fraction <= 1.0:
+        raise ValueError("Box padding fraction must be between zero and one")
     image_root = args.dataset / "images" / args.split
     label_root = args.dataset / "labels" / args.split
     images = sorted(
@@ -198,7 +213,7 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
 
         sam_mask: np.ndarray | None = None
         sam_confidence = 0.0
-        bbox = _mask_bbox(proposal) if proposal is not None else None
+        bbox = _mask_bbox(proposal, args.box_padding_fraction) if proposal is not None else None
         if bbox is not None:
             sam_result = sam_model.predict(
                 source=frame,
@@ -258,6 +273,7 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
         "sample_size": args.sample_size,
         "selection_seed": args.seed,
         "sam_image_size": args.sam_image_size,
+        "box_padding_fraction": args.box_padding_fraction,
         "elapsed_seconds": time.perf_counter() - started,
         "proposal_baseline": _summary([row["proposal_iou"] for row in rows]),
         "always_sam": _summary([row["sam_iou"] for row in rows]),

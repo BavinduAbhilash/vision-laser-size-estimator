@@ -96,7 +96,10 @@ def encoded_image(width: int = 100, height: int = 100) -> bytes:
     return encoded.tobytes()
 
 
-def service(segmenter: RectangleSegmenter | None = None) -> ImageMeasurementService:
+def service(
+    segmenter: RectangleSegmenter | None = None,
+    feedback_directory: Path = Path("data/feedback"),
+) -> ImageMeasurementService:
     return ImageMeasurementService(
         segmenter=segmenter or RectangleSegmenter(),
         intrinsics=calibration(),
@@ -111,6 +114,7 @@ def service(segmenter: RectangleSegmenter | None = None) -> ImageMeasurementServ
             min_pixel_cell_size=1,
             max_pixel_cell_size=96,
         ),
+        feedback_directory=feedback_directory,
     )
 
 
@@ -197,6 +201,46 @@ def test_point_correction_replaces_cached_mask_and_preserves_distance_controls()
     assert estimator.describe()["point_correction_available"] is True
 
 
+def test_approved_mask_is_saved_as_target_domain_training_data(tmp_path: Path) -> None:
+    feedback_directory = tmp_path / "feedback"
+    estimator = service(feedback_directory=feedback_directory)
+    result = estimator.analyze(encoded_image(), "camera sample.png", 1.0, 100.0)
+
+    saved = estimator.save_feedback(str(result["image_id"]), "train")
+
+    image_path = feedback_directory / str(saved["image"])
+    label_path = feedback_directory / str(saved["label"])
+    mask_path = feedback_directory / str(saved["mask"])
+    label_tokens = label_path.read_text(encoding="utf-8").split()
+    assert saved["saved"] is True
+    assert saved["updated"] is False
+    assert saved["feedback_count"] == 1
+    assert cv2.imread(str(image_path), cv2.IMREAD_COLOR) is not None
+    assert np.count_nonzero(cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)) > 0
+    assert label_tokens[0] == "0"
+    assert all(0.0 <= float(value) <= 1.0 for value in label_tokens[1:])
+    assert (feedback_directory / "dataset.yaml").is_file()
+    manifest = json.loads((feedback_directory / "source_manifest.json").read_text())
+    assert manifest["split_counts"] == {"train": 1, "val": 0, "test": 0}
+    assert estimator.describe()["feedback_count"] == 1
+
+    updated = estimator.save_feedback(str(result["image_id"]), "train")
+    assert updated["updated"] is True
+    with pytest.raises(ImageMeasurementError, match="already assigned"):
+        estimator.save_feedback(str(result["image_id"]), "test")
+
+
+def test_empty_mask_cannot_be_approved(tmp_path: Path) -> None:
+    estimator = service(
+        RectangleSegmenter(detected=False),
+        feedback_directory=tmp_path / "feedback",
+    )
+    result = estimator.analyze(encoded_image(), "empty.png", 1.0, 100.0)
+
+    with pytest.raises(ImageMeasurementError, match="non-empty"):
+        estimator.save_feedback(str(result["image_id"]), "train")
+
+
 @contextmanager
 def running_dashboard(
     tmp_path: Path,
@@ -280,6 +324,29 @@ def test_dashboard_point_correction_endpoint(tmp_path: Path) -> None:
 
     assert corrected["model_source"] == "sam2-point-prompt"
     assert segmenter.point == (50, 50)
+
+
+def test_dashboard_feedback_endpoint_saves_approved_mask(tmp_path: Path) -> None:
+    estimator = service(feedback_directory=tmp_path / "feedback")
+    with running_dashboard(tmp_path, estimator) as base_url:
+        upload = Request(
+            f"{base_url}/api/measurement/upload?distance_m=1&cell_size_mm=100",
+            data=encoded_image(),
+            method="POST",
+            headers={"Content-Type": "image/png", "X-Filename": "sample.png"},
+        )
+        first = request_json(upload)
+        approval = Request(
+            f"{base_url}/api/measurement/feedback",
+            data=json.dumps({"image_id": first["image_id"], "split": "val"}).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        saved = request_json(approval)
+
+    assert saved["saved"] is True
+    assert saved["split"] == "val"
+    assert (tmp_path / "feedback" / str(saved["label"])).is_file()
 
 
 def test_dashboard_rejects_cross_origin_upload(tmp_path: Path) -> None:

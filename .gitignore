@@ -18,6 +18,7 @@ data/segmentation/metadata.csv
 data/downloads/
 data/openimages-generic/
 data/openimages-smoke/
+data/feedback/
 runs/
 yolo*.pt
 models/*
