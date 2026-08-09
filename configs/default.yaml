@@ -26,6 +26,10 @@ segmentation:
   maximum_fallback_expansion: 20.0
   fallback_model_path: models/sam2.1_t.pt
   fallback_confidence_threshold: 0.8
+  box_refinement_enabled: true
+  minimum_box_refinement_agreement: 0.5
+  minimum_box_refinement_area_ratio: 0.85
+  maximum_box_refinement_area_ratio: 1.2
   device: cpu
 
 serial:
@@ -44,6 +48,7 @@ mask:
   morphology_kernel_size: 5
   opening_iterations: 1
   closing_iterations: 1
+  minimum_measurement_quality: 0.25
 
 quadtree:
   mode: grid

@@ -40,9 +40,15 @@ flowchart LR
     Sync --> Undistort[Calibration and undistortion]
     Undistort --> Trained[Trained YOLO]
     Trained --> Quality{Mask quality gate}
-    Quality -->|strong| Segmenter[Selected object mask]
-    Quality -->|weak or missing| SAM2[SAM2 zero-shot fallback]
-    SAM2 --> Segmenter
+    Quality -->|strong| Proposal[Object proposal]
+    Quality -->|weak or missing| YOLOE[Prompt-free YOLOE]
+    YOLOE --> Containment{Containment gate}
+    Containment --> Proposal
+    Proposal --> SAMBox[SAM2 box refinement]
+    SAMBox --> Agreement{Agreement and area gate}
+    Agreement --> Segmenter[Selected object mask]
+    UserClick[Optional user click] --> SAMPoint[SAM2 point correction]
+    SAMPoint --> Segmenter
     Segmenter --> Mask[Cleaned primary mask]
     Mask --> Projection[Mask-based projection]
     Laser --> Projection
@@ -235,6 +241,10 @@ segmentation:
   maximum_fallback_expansion: 20.0
   fallback_model_path: models/sam2.1_t.pt
   fallback_confidence_threshold: 0.8
+  box_refinement_enabled: true
+  minimum_box_refinement_agreement: 0.5
+  minimum_box_refinement_area_ratio: 0.85
+  maximum_box_refinement_area_ratio: 1.2
   device: "0"
 ```
 
@@ -242,12 +252,16 @@ The trained YOLO model runs first using the benchmark-selected largest-mask poli
 low-confidence, tiny, or geometrically implausible masks trigger prompt-free YOLOE. A saliency
 score penalizes tiny fragments and full-frame wall/floor masks. The YOLOE result replaces the
 primary only when it contains at least 80% of the primary mask and is 1.15x to 20x larger; this
-prevents an unrelated open-vocabulary detection from taking over. SAM2 is kept separate for the
-user-guided **Correct mask** click. The upload service withholds physical size when the final mask
-fails its quality gate. Model provenance is shown in the UI, so upstream refinement is never
-presented as output from the custom-trained model. Use `backend: yolo` to disable refinement. The
-application does not download weights automatically and reports a direct error when a configured
-file or optional package is missing.
+prevents an unrelated open-vocabulary detection from taking over. SAM2 then receives the selected
+proposal's bounding box and sharpens its boundary. That result is accepted only when mask agreement
+is at least 50% and its area is 0.85x to 1.20x the proposal. SAM2 also provides the user-guided
+**Correct mask** click. A tentative low-quality outline remains visible in both upload and camera
+workflows, but physical size is withheld below `mask.minimum_measurement_quality`. Model provenance
+is shown in the UI, so upstream refinement is never
+presented as output from the custom-trained model. Use `backend: yolo` to disable refinement or
+`box_refinement_enabled: false` to skip automatic SAM2 sharpening. The application does not
+download weights automatically and reports a direct error when a configured file or optional
+package is missing.
 
 ### Train a distance-balanced object mask
 
@@ -351,10 +365,11 @@ and port 8765; every setting can be overridden with `--help`.
 
 At the top of the UI, drop or select any decodable JPEG, PNG, or WebP image, including an image
 exported by WhatsApp. The custom model identifies the main mask and a containment-gated YOLOE
-stage can expand a weak fragment into a compatible complete-object mask. If the intended object is
-ambiguous, choose **Correct mask** and click inside it; the click selects the strongest complete
-SAM2 candidate containing that point. Enter or slide the separate external distance from 0.01 to
-10.00 m and change the physical square side if needed. The annotated image, model source,
+stage can expand a weak fragment into a compatible complete-object mask. SAM2 sharpens the accepted
+proposal from its bounding box when the two masks agree. If the intended object is ambiguous,
+choose **Correct mask** and click inside it; the click selects the strongest complete SAM2
+candidate containing that point. Enter or slide the separate external distance from 0.01 to 10.00
+m and change the physical square side if needed. The annotated image, model source,
 confidence, geometry quality, width, height, visible area, projected square dimensions, and cell
 count update in the browser. Changing only distance reuses the detected mask instead of running
 inference again.
@@ -392,16 +407,27 @@ automatic replacement. Prompt-free YOLOE-26s alone reached 0.4344 / 47.0%, but t
 containment-gated custom-YOLO-to-YOLOE cascade improved the same joint sample to 0.5303 mean IoU,
 58.0% IoU >= 0.50, and selected YOLOE on only 7 of 100 images. The best equal-scoring conservative
 configuration uses 0.25 confidence and geometry triggers, 80% minimum primary containment, and a
-1.15x to 20x expansion range. The complete reproducible reports, including seed and sampled image
-IDs, are stored in `models/yolo-seg.benchmark.json`, `models/yolo-seg.benchmark-100.json`,
-`models/sam2.1-t.benchmark.json`, `models/hybrid-seg.benchmark.json`, and
-`models/yolo-yoloe26s-containment.benchmark.json`.
+1.15x to 20x expansion range. Bounding-box-prompted SAM2 was then tuned on that validation sample.
+The frozen 50% agreement and 0.85x–1.20x area gate improved validation mean IoU from 0.5303 to
+0.5396 without changing its 58% IoU50 rate. On a separately sampled 100-image untouched test split,
+the same frozen gate improved mean IoU from 0.4562 to 0.4717 while retaining its 50% IoU50 rate.
+An independently seeded second 100-image test sample improved from 0.5196 to 0.5395 mean IoU,
+with IoU50 increasing from 58% to 59%.
+The complete reproducible reports, including seed and sampled image IDs, are stored in
+`models/yolo-seg.benchmark.json`, `models/yolo-seg.benchmark-100.json`,
+`models/sam2.1-t.benchmark.json`, `models/hybrid-seg.benchmark.json`,
+`models/yolo-yoloe26s-containment.benchmark.json`,
+`models/sam2-box-refinement-val100.benchmark.json`, and
+`models/sam2-box-refinement-test100.benchmark.json`, and
+`models/sam2-box-refinement-test100-seed2027.benchmark.json`.
 
 Run the benchmark on at least 100 labeled images with:
 
 ```powershell
 py -m uv run python scripts/benchmark_segmentation.py --model models/yolo-seg.pt --sample-size 200 --device 0
 py -m uv run python scripts/benchmark_hybrid.py --model models/yolo-seg.pt --fallback-model models/yoloe-26s-seg-pf.pt --sample-size 100 --fallback-image-size 640 --fallback-confidence 0.05 --minimum-containments 0.5 0.7 0.8 0.9 --device 0 --output models/yolo-yoloe26s-containment.benchmark.json
+py -m uv run python scripts/benchmark_box_refinement.py --split val --sample-size 100 --device 0 --output models/sam2-box-refinement-val100.benchmark.json
+py -m uv run python scripts/benchmark_box_refinement.py --split test --sample-size 100 --device 0 --output models/sam2-box-refinement-test100.benchmark.json
 ```
 
 These are mask-IoU results, not background-dominated pixel accuracy. They do **not** establish 99%
@@ -421,6 +447,8 @@ py -m uv run python scripts/measure_image.py path/to/photo.jpg --distance-m 0.75
 ```
 
 The command writes both an annotated image and measurement JSON under `data/outputs/images`.
+Low-quality proposals are still outlined for inspection, while their JSON measurement is marked
+invalid and reports no dimensions.
 Physical dimensions are trustworthy only when the picture was captured by the camera described by
 the selected calibration file at the calibrated resolution/aspect ratio.
 

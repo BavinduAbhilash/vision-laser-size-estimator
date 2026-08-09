@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
 from size_estimator.training.image_measurement import (
+    DEFAULT_MAX_UPLOAD_BYTES,
     ImageMeasurementError,
     ImageMeasurementService,
 )
@@ -123,7 +124,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   <section id="measurementWorkspace" class="panel measurement-workspace" data-testid="measurement-workspace">
     <div class="workspace-head"><div><div class="eyebrow">Interactive inference</div>
       <h2>Upload an image and measure its main object</h2>
-      <div class="sub">The trained model runs first; containment-gated YOLOE can expand a compatible weak mask. SAM2 stays separate for click correction. Change distance afterward without rerunning inference.</div></div>
+      <div class="sub">The trained model proposes the object, containment-gated YOLOE can expand a compatible fragment, and SAM2 sharpens an agreeing object box. Click correction remains available for ambiguity. Change distance afterward without rerunning inference.</div></div>
       <span class="model-pill">QUALITY-GATED HYBRID</span></div>
     <div class="measure-layout">
       <div><label id="dropZone" class="dropzone" for="uploadInput" data-testid="image-dropzone">
@@ -254,16 +255,16 @@ function showLocalPreview(file){if(localPreviewUrl)URL.revokeObjectURL(localPrev
 function renderMeasurement(result){uploadedImageId=result.image_id;$('measurementImage').src=result.annotated_url+'?v='+result.render_id;
   $('measurementImage').hidden=false;$('stageEmpty').hidden=true;$('downloadMeasurement').href=result.annotated_url;
   $('downloadMeasurement').download=result.filename.replace(/\.[^.]+$/,'')+'-measurement.jpg';$('downloadMeasurement').hidden=false;$('refineButton').disabled=!(uploadedImageId&&pointCorrectionAvailable);
-  const source=result.model_source==='trained-yolo'?'trained YOLO':result.model_source==='yoloe-open-vocabulary-refinement'?'YOLOE open-vocabulary refinement':result.model_source==='sam2-zero-shot-fallback'?'SAM2 zero-shot fallback':result.model_source==='sam2-point-prompt'||result.model_source==='sam2-point-selection'?'user-guided SAM2':result.model_source||'configured segmenter';
+  const source=result.model_source==='trained-yolo'?'trained YOLO':result.model_source==='yoloe-open-vocabulary-refinement'?'YOLOE open-vocabulary refinement':result.model_source==='sam2-box-refinement'?'SAM2 box refinement':result.model_source==='sam2-zero-shot-fallback'?'SAM2 zero-shot fallback':result.model_source==='sam2-point-prompt'||result.model_source==='sam2-point-selection'?'user-guided SAM2':result.model_source||'configured segmenter';
   if(result.detected){$('measuredObject').textContent=result.class_name||'object';$('measuredConfidence').textContent=(result.confidence*100).toFixed(1)+'% model score · '+(result.quality_score*100).toFixed(1)+'% quality · '+source;
     $('measuredWidth').textContent=formatLength(result.estimated_width_mm);$('measuredWidthAlt').textContent=(result.estimated_width_mm/10).toFixed(2)+' cm';
     $('measuredHeight').textContent=formatLength(result.estimated_height_mm);$('measuredHeightAlt').textContent=(result.estimated_height_mm/10).toFixed(2)+' cm';
     $('measuredArea').textContent=formatArea(result.visible_area_mm2);$('measuredAreaAlt').textContent=result.visible_area_mm2.toFixed(1)+' mm²';
     $('measuredGrid').textContent=result.cell_width_px+'×'+result.cell_height_px+' px';$('measuredCells').textContent=result.cell_count.toLocaleString()+' cells · '+result.cell_size_mm.toFixed(1)+' mm physical side';
     setMeasureStatus('Measured at '+result.distance_m.toFixed(2)+' m'+(result.inference_reused?' · existing mask reused':' · '+source+' inference complete'))
-  }else{$('measuredObject').textContent=result.quality_rejected?'Unreliable mask rejected':'No object detected';$('measuredConfidence').textContent=result.quality_rejected?'The outline failed the geometry-aware quality gate; no size was reported':'Try a clearer image or select a more prominent subject';
+  }else{$('measuredObject').textContent=result.quality_rejected?'Outline shown; size withheld':'No object detected';$('measuredConfidence').textContent=result.quality_rejected?'The tentative outline remains visible, but it failed the geometry-aware measurement gate':'Try a clearer image or select a more prominent subject';
     ['measuredWidth','measuredHeight','measuredArea','measuredGrid'].forEach(id=>$(id).textContent='—');
-    ['measuredWidthAlt','measuredHeightAlt','measuredAreaAlt','measuredCells'].forEach(id=>$(id).textContent='—');setMeasureStatus(result.quality_rejected?'Mask rejected: measurement withheld':'No main object was detected','failed')}
+    ['measuredWidthAlt','measuredHeightAlt','measuredAreaAlt','measuredCells'].forEach(id=>$(id).textContent='—');setMeasureStatus(result.quality_rejected?'Tentative mask shown · physical measurement withheld':'No main object was detected','failed')}
   $('measurementDetail').textContent=result.filename+' · '+result.image_width+'×'+result.image_height+' px · mask '+(result.mask_fraction*100).toFixed(1)+'% of frame · '+result.method+(result.selection_reason?' · '+result.selection_reason:'');
   const warnings=result.warnings||[];$('measurementWarnings').textContent=warnings.join(' • ');$('measurementWarnings').className='measurement-warning '+(warnings.length?'visible':'')}
 async function responseJson(response){let payload={};try{payload=await response.json()}catch(e){}if(!response.ok)throw Error(payload.error||'Request failed ('+response.status+')');return payload}
@@ -638,6 +639,7 @@ def make_handler(
 
         def do_POST(self) -> None:
             if not self._same_origin():
+                self._discard_body(DEFAULT_MAX_UPLOAD_BYTES)
                 self._send_json({"error": "Cross-origin requests are not allowed."}, 403)
                 return
             if measurement_service is None:
@@ -759,6 +761,15 @@ def make_handler(
                 raise ImageMeasurementError("The request body was incomplete.")
             return payload
 
+        def _discard_body(self, maximum_bytes: int) -> None:
+            """Drain a bounded rejected request body so Windows does not reset the response."""
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return
+            if 0 < content_length <= maximum_bytes:
+                self.rfile.read(content_length)
+
         @staticmethod
         def _query_float(
             query: dict[str, list[str]],
@@ -839,6 +850,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--minimum-primary-containment", type=float, default=0.8)
     parser.add_argument("--fallback-model", type=Path, default=Path("models/sam2.1_t.pt"))
     parser.add_argument("--fallback-confidence", type=float, default=0.8)
+    parser.add_argument("--no-box-refinement", action="store_true")
+    parser.add_argument("--minimum-box-agreement", type=float, default=0.5)
+    parser.add_argument("--minimum-box-area-ratio", type=float, default=0.85)
+    parser.add_argument("--maximum-box-area-ratio", type=float, default=1.2)
     parser.add_argument("--max-upload-mb", type=float, default=20.0)
     parser.add_argument("--open-browser", action="store_true")
     return parser
@@ -856,6 +871,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("--refinement-confidence must be between zero and one")
     if not 0.0 <= args.minimum_primary_containment <= 1.0:
         raise SystemExit("--minimum-primary-containment must be between zero and one")
+    if not 0.0 <= args.minimum_box_agreement <= 1.0:
+        raise SystemExit("--minimum-box-agreement must be between zero and one")
+    if (
+        args.minimum_box_area_ratio <= 0.0
+        or args.maximum_box_area_ratio < args.minimum_box_area_ratio
+    ):
+        raise SystemExit("Box-refinement area-ratio bounds are invalid")
     if args.max_upload_mb <= 0.0:
         raise SystemExit("--max-upload-mb must be positive")
     measurement_service = ImageMeasurementService(
@@ -868,6 +890,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         minimum_primary_containment=args.minimum_primary_containment,
         fallback_model_path=args.fallback_model,
         fallback_confidence_threshold=args.fallback_confidence,
+        box_refinement_enabled=not args.no_box_refinement,
+        minimum_box_refinement_agreement=args.minimum_box_agreement,
+        minimum_box_refinement_area_ratio=args.minimum_box_area_ratio,
+        maximum_box_refinement_area_ratio=args.maximum_box_area_ratio,
         max_upload_bytes=int(args.max_upload_mb * 1024 * 1024),
     )
     server = ThreadingHTTPServer(

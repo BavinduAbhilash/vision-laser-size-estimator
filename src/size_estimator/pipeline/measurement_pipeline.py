@@ -129,8 +129,18 @@ class MeasurementPipeline:
                     "Input aspect ratio differs from calibration; physical dimensions "
                     "are unreliable."
                 )
+        measurement_mask = mask
+        if (
+            segmentation.model_source != "unknown"
+            and segmentation.quality_score < self._mask_config.minimum_measurement_quality
+        ):
+            measurement_mask = np.zeros_like(mask)
+            warnings.append(
+                "Object outline is shown, but physical measurement was withheld because "
+                "mask quality is below the configured quality gate threshold."
+            )
         measurement = measure_segmented_mask(
-            mask,
+            measurement_mask,
             distance_mm,
             segmentation.confidence,
             intrinsics,

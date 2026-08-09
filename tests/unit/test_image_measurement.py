@@ -60,6 +60,18 @@ class PointRectangleSegmenter(RectangleSegmenter):
         )
 
 
+class LowQualityRectangleSegmenter(RectangleSegmenter):
+    def segment(self, frame: UInt8Image) -> SegmentationResult:
+        detected = super().segment(frame)
+        return SegmentationResult(
+            mask=detected.mask,
+            confidence=0.2,
+            class_name="tentative object",
+            model_source="trained-yolo",
+            quality_score=0.1,
+        )
+
+
 def calibration() -> CameraIntrinsics:
     return CameraIntrinsics(
         image_width=100,
@@ -135,6 +147,19 @@ def test_no_detection_returns_auditable_invalid_result() -> None:
     assert result["estimated_width_mm"] == 0.0
     assert result["cell_width_px"] == 96
     assert any("No object" in warning for warning in result["warnings"])
+
+
+def test_low_quality_outline_remains_visible_while_size_is_withheld() -> None:
+    estimator = service(LowQualityRectangleSegmenter())
+
+    result = estimator.analyze(encoded_image(), "tentative.png", 1.0, 12.0)
+
+    assert result["detected"] is False
+    assert result["quality_rejected"] is True
+    assert result["mask_pixel_count"] > 0
+    assert result["mask_fraction"] > 0.0
+    assert result["estimated_width_mm"] == 0.0
+    assert any("quality gate" in warning for warning in result["warnings"])
 
 
 def test_upload_validation_rejects_bad_images_ranges_and_expired_ids() -> None:

@@ -96,12 +96,29 @@ def create_segmenter(config: AppConfig) -> ObjectSegmenter:
                 model_source="yoloe-open-vocabulary-refinement",
             ),
             point_corrector=point_corrector,
+            automatic_refiner=(
+                point_corrector if config.segmentation.box_refinement_enabled else None
+            ),
             minimum_primary_containment=config.segmentation.minimum_primary_containment,
             minimum_expansion=config.segmentation.minimum_fallback_expansion,
             maximum_expansion=config.segmentation.maximum_fallback_expansion,
+            minimum_refinement_agreement=(config.segmentation.minimum_box_refinement_agreement),
+            minimum_refinement_area_ratio=(config.segmentation.minimum_box_refinement_area_ratio),
+            maximum_refinement_area_ratio=(config.segmentation.maximum_box_refinement_area_ratio),
+            minimum_accepted_quality=0.0,
         )
     if point_corrector is not None:
-        return HybridSegmenter(primary, point_corrector)
+        return HybridSegmenter(
+            primary,
+            point_corrector,
+            automatic_refiner=(
+                point_corrector if config.segmentation.box_refinement_enabled else None
+            ),
+            minimum_refinement_agreement=(config.segmentation.minimum_box_refinement_agreement),
+            minimum_refinement_area_ratio=(config.segmentation.minimum_box_refinement_area_ratio),
+            maximum_refinement_area_ratio=(config.segmentation.maximum_box_refinement_area_ratio),
+            minimum_accepted_quality=0.0,
+        )
     raise FileNotFoundError(
         "Hybrid segmentation requires a local refinement or fallback checkpoint."
     )

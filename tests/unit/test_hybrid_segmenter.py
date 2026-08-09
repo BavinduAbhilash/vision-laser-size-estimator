@@ -32,6 +32,20 @@ class FakePointSegmenter(FakeSegmenter):
         return self.result
 
 
+class FakeBoxSegmenter(FakeSegmenter):
+    def __init__(self, segment_result: SegmentationResult) -> None:
+        super().__init__(segment_result)
+        self.bbox: tuple[int, int, int, int] | None = None
+
+    def segment_from_box(
+        self,
+        frame: UInt8Image,
+        bbox: tuple[int, int, int, int],
+    ) -> SegmentationResult:
+        self.bbox = bbox
+        return self.result
+
+
 def result(
     *,
     confidence: float,
@@ -240,3 +254,63 @@ def test_separate_point_corrector_is_used_for_user_guidance() -> None:
     assert point_corrector.loaded is True
     assert point_corrector.point == (40, 60)
     assert selected.model_source == "sam2-point-prompt"
+
+
+def test_agreeing_box_refinement_sharpens_a_strong_primary_mask() -> None:
+    primary_result = result(
+        confidence=0.90,
+        quality=0.90,
+        source="trained-yolo",
+        rectangle=(20, 20, 80, 80),
+    )
+    refined_result = result(
+        confidence=0.98,
+        quality=0.95,
+        source="sam2-box-refinement",
+        rectangle=(22, 22, 78, 78),
+    )
+    refiner = FakeBoxSegmenter(refined_result)
+    segmenter = HybridSegmenter(
+        FakeSegmenter(primary_result),
+        FakeSegmenter(primary_result),
+        automatic_refiner=refiner,
+    )
+    segmenter.load()
+
+    selected = segmenter.segment(np.zeros((100, 100, 3), dtype=np.uint8))
+
+    assert refiner.loaded is True
+    assert refiner.bbox == (20, 20, 80, 80)
+    assert selected.model_source == "sam2-box-refinement"
+    assert selected.class_name == "object"
+    assert selected.selection_reason is not None
+    assert "box refinement accepted" in selected.selection_reason
+
+
+def test_box_refinement_with_large_area_change_is_rejected() -> None:
+    primary_result = result(
+        confidence=0.90,
+        quality=0.90,
+        source="trained-yolo",
+        rectangle=(20, 20, 80, 80),
+    )
+    refiner = FakeBoxSegmenter(
+        result(
+            confidence=0.98,
+            quality=0.95,
+            source="sam2-box-refinement",
+            rectangle=(35, 35, 65, 65),
+        )
+    )
+    segmenter = HybridSegmenter(
+        FakeSegmenter(primary_result),
+        FakeSegmenter(primary_result),
+        automatic_refiner=refiner,
+    )
+    segmenter.load()
+
+    selected = segmenter.segment(np.zeros((100, 100, 3), dtype=np.uint8))
+
+    assert selected.model_source == "trained-yolo"
+    assert selected.selection_reason is not None
+    assert "box refinement rejected" in selected.selection_reason

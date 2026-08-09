@@ -153,6 +153,42 @@ class Sam2Segmenter:
             ),
         )
 
+    def segment_from_box(
+        self,
+        frame: UInt8Image,
+        bbox: tuple[int, int, int, int],
+    ) -> SegmentationResult:
+        """Refine an automatic proposal using its bounding box as a SAM2 prompt."""
+        if self._model is None:
+            raise RuntimeError("SAM2 segmenter is not loaded")
+        height, width = frame.shape[:2]
+        x_min, y_min, x_max, y_max = bbox
+        if not (0 <= x_min <= x_max < width and 0 <= y_min <= y_max < height):
+            raise ValueError("Box prompt lies outside the image")
+        result, image_size_used = self._predict_result(
+            frame,
+            bboxes=[[float(x_min), float(y_min), float(x_max), float(y_max)]],
+        )
+        if result is None or result.masks is None or result.boxes is None:
+            return self._empty_result(frame, "SAM2 could not refine the proposed object box.")
+        masks = np.asarray(result.masks.data.cpu().numpy(), dtype=np.float32)
+        confidences = np.asarray(result.boxes.conf.cpu().numpy(), dtype=np.float32)
+        selected = select_mask(masks, confidences, 0.0, "confidence")
+        if selected is None:
+            return self._empty_result(frame, "SAM2 could not refine the proposed object box.")
+        raw_mask = np.where(selected.mask, 255, 0).astype(np.uint8)
+        return SegmentationResult(
+            mask=resize_binary_mask(raw_mask, width, height),
+            confidence=selected.confidence,
+            class_name="main object",
+            model_source="sam2-box-refinement",
+            quality_score=selected.quality_score,
+            selection_reason=(
+                f"SAM2 refined the automatic bounding box at {image_size_used}px; "
+                f"mask covers {selected.area_fraction:.1%} of the image."
+            ),
+        )
+
     def _select_cached_candidate(self, frame: UInt8Image, x: int, y: int) -> SelectedMask | None:
         if (
             self._cached_frame_signature != self._frame_signature(frame)
@@ -225,6 +261,7 @@ class Sam2Segmenter:
         self,
         frame: UInt8Image,
         *,
+        bboxes: list[list[float]] | None = None,
         points: list[list[float]] | None = None,
         labels: list[int] | None = None,
     ) -> tuple[Any | None, int]:
@@ -237,6 +274,7 @@ class Sam2Segmenter:
             try:
                 prediction_batch: Any = model.predict(
                     source=frame,
+                    bboxes=bboxes,
                     points=points,
                     labels=labels,
                     conf=0.25,

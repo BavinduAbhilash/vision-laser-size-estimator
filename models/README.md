@@ -6,8 +6,10 @@ The repository includes three runtime checkpoints with distinct roles:
 - `yoloe-26s-seg-pf.pt` is the upstream Ultralytics prompt-free YOLOE-26s checkpoint. It refines
   weak custom-model masks only when its proposed mask contains at least 80% of the primary mask
   and expands it by 1.15x to 20x. It is not trained by this project.
-- `sam2.1_t.pt` is the upstream SAM2.1 tiny checkpoint reserved for user-guided click correction;
-  it is not a model trained by this project.
+- `sam2.1_t.pt` is the upstream SAM2.1 tiny checkpoint used to sharpen an accepted automatic
+  proposal from its bounding box and for user-guided click correction. Automatic refinement is
+  accepted only at 50% or greater mask agreement and a 0.85x to 1.20x area ratio. It is not a
+  model trained by this project.
 
 Set `segmentation.model_path`, `segmentation.refinement_model_path`, and
 `segmentation.fallback_model_path` in the configuration. Install the optional backend with:

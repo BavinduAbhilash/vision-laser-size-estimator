@@ -33,6 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--minimum-primary-containment", type=float, default=0.8)
     parser.add_argument("--fallback-model", type=Path, default=Path("models/sam2.1_t.pt"))
     parser.add_argument("--fallback-confidence", type=float, default=0.8)
+    parser.add_argument("--no-box-refinement", action="store_true")
     parser.add_argument("--yolo-only", action="store_true")
     parser.add_argument("--device", default="0")
     parser.add_argument("--cell-size-mm", type=float)
@@ -64,6 +65,7 @@ def build_image_config(config: AppConfig, args: argparse.Namespace) -> AppConfig
             "minimum_primary_containment": args.minimum_primary_containment,
             "fallback_model_path": args.fallback_model,
             "fallback_confidence_threshold": args.fallback_confidence,
+            "box_refinement_enabled": not args.no_box_refinement,
         }
     )
     calibration = config.calibration

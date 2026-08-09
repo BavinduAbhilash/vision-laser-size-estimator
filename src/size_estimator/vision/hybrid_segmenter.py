@@ -16,6 +16,7 @@ class HybridSegmenter:
         fallback: ObjectSegmenter,
         *,
         point_corrector: ObjectSegmenter | None = None,
+        automatic_refiner: ObjectSegmenter | None = None,
         trigger_confidence: float = 0.25,
         trigger_quality: float = 0.25,
         minimum_mask_fraction: float = 0.03,
@@ -23,14 +24,25 @@ class HybridSegmenter:
         minimum_primary_containment: float = 0.0,
         minimum_expansion: float = 1.15,
         maximum_expansion: float = 20.0,
+        minimum_refinement_agreement: float = 0.5,
+        minimum_refinement_area_ratio: float = 0.85,
+        maximum_refinement_area_ratio: float = 1.2,
     ) -> None:
         if not 0.0 <= minimum_primary_containment <= 1.0:
             raise ValueError("Minimum primary containment must be between zero and one")
         if minimum_expansion <= 0.0 or maximum_expansion < minimum_expansion:
             raise ValueError("Fallback expansion bounds are invalid")
+        if not 0.0 <= minimum_refinement_agreement <= 1.0:
+            raise ValueError("Minimum refinement agreement must be between zero and one")
+        if (
+            minimum_refinement_area_ratio <= 0.0
+            or maximum_refinement_area_ratio < minimum_refinement_area_ratio
+        ):
+            raise ValueError("Refinement area-ratio bounds are invalid")
         self._primary = primary
         self._fallback = fallback
         self._point_corrector = point_corrector
+        self._automatic_refiner = automatic_refiner
         if self._point_corrector is None and callable(
             getattr(self._fallback, "segment_at_point", None)
         ):
@@ -42,26 +54,32 @@ class HybridSegmenter:
         self._minimum_primary_containment = minimum_primary_containment
         self._minimum_expansion = minimum_expansion
         self._maximum_expansion = maximum_expansion
+        self._minimum_refinement_agreement = minimum_refinement_agreement
+        self._minimum_refinement_area_ratio = minimum_refinement_area_ratio
+        self._maximum_refinement_area_ratio = maximum_refinement_area_ratio
 
     def load(self) -> None:
         self._primary.load()
         self._fallback.load()
-        if self._point_corrector is not None and self._point_corrector is not self._fallback:
-            self._point_corrector.load()
+        loaded = {id(self._primary), id(self._fallback)}
+        for extra in (self._point_corrector, self._automatic_refiner):
+            if extra is not None and id(extra) not in loaded:
+                extra.load()
+                loaded.add(id(extra))
 
     def segment(self, frame: UInt8Image) -> SegmentationResult:
         primary = self._primary.segment(frame)
         if not self._requires_fallback(primary):
-            return primary
+            return self._finalize(primary, frame)
 
         self._release_cuda_cache()
         fallback = self._fallback.segment(frame)
         if not np.any(fallback.mask):
-            return self._reject_if_weak(primary, frame)
+            return self._finalize(primary, frame)
         if not np.any(primary.mask) or fallback.quality_score >= primary.quality_score:
             accepted, relationship = self._compatible_expansion(primary, fallback)
             if not accepted:
-                return self._reject_if_weak(
+                return self._finalize(
                     self._with_reason(
                         primary,
                         "Fallback rejected by containment gate "
@@ -83,8 +101,8 @@ class HybridSegmenter:
                     f"Primary quality gate triggered. Fallback accepted ({relationship}). {reason}"
                 ),
             )
-            return self._reject_if_weak(selected, frame)
-        return self._reject_if_weak(primary, frame)
+            return self._finalize(selected, frame)
+        return self._finalize(primary, frame)
 
     def segment_at_point(self, frame: UInt8Image, x: int, y: int) -> SegmentationResult:
         prompt_method = getattr(self._point_corrector, "segment_at_point", None)
@@ -125,6 +143,67 @@ class HybridSegmenter:
         )
         relationship = f"{containment:.1%} containment, {expansion:.2f}x expansion"
         return accepted, relationship
+
+    def _finalize(
+        self,
+        result: SegmentationResult,
+        frame: UInt8Image,
+    ) -> SegmentationResult:
+        refined = self._refine_from_box(result, frame)
+        return self._reject_if_weak(refined, frame)
+
+    def _refine_from_box(
+        self,
+        proposal: SegmentationResult,
+        frame: UInt8Image,
+    ) -> SegmentationResult:
+        refine_method = getattr(self._automatic_refiner, "segment_from_box", None)
+        if not callable(refine_method) or not np.any(proposal.mask):
+            return proposal
+        rows, columns = np.nonzero(proposal.mask)
+        bbox = (
+            int(columns.min()),
+            int(rows.min()),
+            int(columns.max()),
+            int(rows.max()),
+        )
+        self._release_cuda_cache()
+        refinement: SegmentationResult = refine_method(frame, bbox)
+        if not np.any(refinement.mask):
+            return proposal
+        proposal_mask = proposal.mask > 0
+        refinement_mask = refinement.mask > 0
+        intersection = int(np.count_nonzero(proposal_mask & refinement_mask))
+        union = int(np.count_nonzero(proposal_mask | refinement_mask))
+        proposal_pixels = int(np.count_nonzero(proposal_mask))
+        agreement = intersection / union if union else 0.0
+        area_ratio = int(np.count_nonzero(refinement_mask)) / proposal_pixels
+        relationship = f"{agreement:.1%} agreement, {area_ratio:.2f}x area ratio"
+        accepted = (
+            agreement >= self._minimum_refinement_agreement
+            and self._minimum_refinement_area_ratio
+            <= area_ratio
+            <= self._maximum_refinement_area_ratio
+        )
+        if not accepted:
+            reason = proposal.selection_reason or "Automatic proposal retained."
+            return self._with_reason(
+                proposal,
+                f"{reason} SAM2 box refinement rejected ({relationship}).",
+            )
+        reason = refinement.selection_reason or "SAM2 refined the automatic object box."
+        return SegmentationResult(
+            mask=refinement.mask,
+            confidence=refinement.confidence,
+            class_id=proposal.class_id,
+            class_name=proposal.class_name,
+            model_source=refinement.model_source,
+            quality_score=refinement.quality_score,
+            selection_reason=(
+                f"SAM2 box refinement accepted ({relationship}) after "
+                f"{proposal.model_source}. {reason}"
+            ),
+        )
 
     @staticmethod
     def _with_reason(result: SegmentationResult, reason: str) -> SegmentationResult:

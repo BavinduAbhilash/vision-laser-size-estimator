@@ -41,11 +41,17 @@ class SegmentationConfig(BaseModel):
     maximum_fallback_expansion: float = Field(default=20.0, gt=0.0)
     fallback_model_path: Path = Path("models/sam2.1_t.pt")
     fallback_confidence_threshold: float = Field(default=0.8, ge=0.0, le=1.0)
+    box_refinement_enabled: bool = True
+    minimum_box_refinement_agreement: float = Field(default=0.5, ge=0.0, le=1.0)
+    minimum_box_refinement_area_ratio: float = Field(default=0.85, gt=0.0)
+    maximum_box_refinement_area_ratio: float = Field(default=1.2, gt=0.0)
 
     @model_validator(mode="after")
     def validate_fallback_expansion(self) -> SegmentationConfig:
         if self.maximum_fallback_expansion < self.minimum_fallback_expansion:
             raise ValueError("Maximum fallback expansion must be at least the minimum")
+        if self.maximum_box_refinement_area_ratio < self.minimum_box_refinement_area_ratio:
+            raise ValueError("Maximum box-refinement area ratio must be at least the minimum")
         return self
 
 
@@ -137,6 +143,7 @@ class MaskConfig(BaseModel):
     morphology_kernel_size: int = Field(default=5, ge=1)
     opening_iterations: int = Field(default=1, ge=0)
     closing_iterations: int = Field(default=1, ge=0)
+    minimum_measurement_quality: float = Field(default=0.25, ge=0.0, le=1.0)
 
     @model_validator(mode="after")
     def validate_odd_kernel(self) -> MaskConfig:
