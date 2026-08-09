@@ -123,7 +123,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   <section id="measurementWorkspace" class="panel measurement-workspace" data-testid="measurement-workspace">
     <div class="workspace-head"><div><div class="eyebrow">Interactive inference</div>
       <h2>Upload an image and measure its main object</h2>
-      <div class="sub">The trained model runs first; a zero-shot SAM2 quality fallback replaces weak or partial masks. Change distance afterward without rerunning inference.</div></div>
+      <div class="sub">The trained model runs first; containment-gated YOLOE can expand a compatible weak mask. SAM2 stays separate for click correction. Change distance afterward without rerunning inference.</div></div>
       <span class="model-pill">QUALITY-GATED HYBRID</span></div>
     <div class="measure-layout">
       <div><label id="dropZone" class="dropzone" for="uploadInput" data-testid="image-dropzone">
@@ -254,7 +254,7 @@ function showLocalPreview(file){if(localPreviewUrl)URL.revokeObjectURL(localPrev
 function renderMeasurement(result){uploadedImageId=result.image_id;$('measurementImage').src=result.annotated_url+'?v='+result.render_id;
   $('measurementImage').hidden=false;$('stageEmpty').hidden=true;$('downloadMeasurement').href=result.annotated_url;
   $('downloadMeasurement').download=result.filename.replace(/\.[^.]+$/,'')+'-measurement.jpg';$('downloadMeasurement').hidden=false;$('refineButton').disabled=!(uploadedImageId&&pointCorrectionAvailable);
-  const source=result.model_source==='trained-yolo'?'trained YOLO':result.model_source==='sam2-zero-shot-fallback'?'SAM2 zero-shot fallback':result.model_source==='sam2-point-prompt'||result.model_source==='sam2-point-selection'?'user-guided SAM2':result.model_source||'configured segmenter';
+  const source=result.model_source==='trained-yolo'?'trained YOLO':result.model_source==='yoloe-open-vocabulary-refinement'?'YOLOE open-vocabulary refinement':result.model_source==='sam2-zero-shot-fallback'?'SAM2 zero-shot fallback':result.model_source==='sam2-point-prompt'||result.model_source==='sam2-point-selection'?'user-guided SAM2':result.model_source||'configured segmenter';
   if(result.detected){$('measuredObject').textContent=result.class_name||'object';$('measuredConfidence').textContent=(result.confidence*100).toFixed(1)+'% model score · '+(result.quality_score*100).toFixed(1)+'% quality · '+source;
     $('measuredWidth').textContent=formatLength(result.estimated_width_mm);$('measuredWidthAlt').textContent=(result.estimated_width_mm/10).toFixed(2)+' cm';
     $('measuredHeight').textContent=formatLength(result.estimated_height_mm);$('measuredHeightAlt').textContent=(result.estimated_height_mm/10).toFixed(2)+' cm';
@@ -830,6 +830,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--device", default="0")
     parser.add_argument("--confidence", type=float, default=0.15)
+    parser.add_argument(
+        "--refinement-model",
+        type=Path,
+        default=Path("models/yoloe-26s-seg-pf.pt"),
+    )
+    parser.add_argument("--refinement-confidence", type=float, default=0.05)
+    parser.add_argument("--minimum-primary-containment", type=float, default=0.8)
     parser.add_argument("--fallback-model", type=Path, default=Path("models/sam2.1_t.pt"))
     parser.add_argument("--fallback-confidence", type=float, default=0.8)
     parser.add_argument("--max-upload-mb", type=float, default=20.0)
@@ -845,6 +852,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("--confidence must be between zero and one")
     if not 0.0 <= args.fallback_confidence <= 1.0:
         raise SystemExit("--fallback-confidence must be between zero and one")
+    if not 0.0 <= args.refinement_confidence <= 1.0:
+        raise SystemExit("--refinement-confidence must be between zero and one")
+    if not 0.0 <= args.minimum_primary_containment <= 1.0:
+        raise SystemExit("--minimum-primary-containment must be between zero and one")
     if args.max_upload_mb <= 0.0:
         raise SystemExit("--max-upload-mb must be positive")
     measurement_service = ImageMeasurementService(
@@ -852,6 +863,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         calibration_path=args.calibration,
         device=args.device,
         confidence_threshold=args.confidence,
+        refinement_model_path=args.refinement_model,
+        refinement_confidence_threshold=args.refinement_confidence,
+        minimum_primary_containment=args.minimum_primary_containment,
         fallback_model_path=args.fallback_model,
         fallback_confidence_threshold=args.fallback_confidence,
         max_upload_bytes=int(args.max_upload_mb * 1024 * 1024),

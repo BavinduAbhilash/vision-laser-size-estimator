@@ -97,3 +97,18 @@ def mask_quality_score(mask: BoolArray, _confidence: float) -> float:
 
     score = small_object_factor * large_background_factor * border_factor * center_factor
     return float(max(0.0, min(1.0, score)))
+
+
+def mask_containment_and_expansion(
+    primary: BoolArray,
+    fallback: BoolArray,
+) -> tuple[float, float]:
+    """Measure how completely a fallback contains and expands a primary mask."""
+    if primary.ndim != 2 or fallback.ndim != 2 or primary.shape != fallback.shape:
+        raise ValueError("Primary and fallback masks must have the same two-dimensional shape")
+    primary_pixels = int(np.count_nonzero(primary))
+    if not primary_pixels:
+        return 1.0, float("inf")
+    fallback_pixels = int(np.count_nonzero(fallback))
+    intersection = int(np.count_nonzero(primary & fallback))
+    return intersection / primary_pixels, fallback_pixels / primary_pixels

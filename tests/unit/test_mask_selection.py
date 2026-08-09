@@ -3,7 +3,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from size_estimator.vision.mask_selection import mask_quality_score, select_mask
+from size_estimator.vision.mask_selection import (
+    mask_containment_and_expansion,
+    mask_quality_score,
+    select_mask,
+)
 
 
 def test_salient_policy_rejects_full_frame_background_for_central_object() -> None:
@@ -50,3 +54,15 @@ def test_select_mask_validates_candidate_count() -> None:
             0.5,
             "largest",
         )
+
+
+def test_mask_containment_and_expansion_measure_nested_masks() -> None:
+    primary = np.zeros((20, 20), dtype=bool)
+    fallback = np.zeros((20, 20), dtype=bool)
+    primary[6:14, 7:13] = True
+    fallback[4:16, 5:15] = True
+
+    containment, expansion = mask_containment_and_expansion(primary, fallback)
+
+    assert containment == pytest.approx(1.0)
+    assert expansion == pytest.approx(2.5)

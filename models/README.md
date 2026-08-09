@@ -1,13 +1,16 @@
 # Model weights
 
-The repository includes two runtime checkpoints:
+The repository includes three runtime checkpoints with distinct roles:
 
 - `yolo-seg.pt` is this project's custom one-class model trained on 10,000 Open Images photos.
-- `sam2.1_t.pt` is the upstream SAM2.1 tiny checkpoint used only for weak-mask fallback and
-  user-guided correction; it is not a model trained by this project.
+- `yoloe-26s-seg-pf.pt` is the upstream Ultralytics prompt-free YOLOE-26s checkpoint. It refines
+  weak custom-model masks only when its proposed mask contains at least 80% of the primary mask
+  and expands it by 1.15x to 20x. It is not trained by this project.
+- `sam2.1_t.pt` is the upstream SAM2.1 tiny checkpoint reserved for user-guided click correction;
+  it is not a model trained by this project.
 
-Set `segmentation.model_path` and `segmentation.fallback_model_path` in the configuration. Install
-the optional backend with:
+Set `segmentation.model_path`, `segmentation.refinement_model_path`, and
+`segmentation.fallback_model_path` in the configuration. Install the optional backend with:
 
 ```powershell
 uv sync --extra yolo
@@ -16,6 +19,11 @@ uv sync --extra yolo
 The application never downloads model weights automatically. Mock mode needs no model file. The
 benchmark JSON files record reproducible main-object policy evaluations; they are not model
 weights and do not claim universal accuracy.
+
+The prompt-free checkpoint came from the official
+[Ultralytics v8.4.0 asset release](https://github.com/ultralytics/assets/releases/tag/v8.4.0).
+Its SHA-256 is
+`9F0CEFEA64C48103A917DBC8EA4BAF581AAF6FFA286675861DAFD6FD04826F50`.
 
 For custom training, place a local pretrained **segmentation** checkpoint at
 `models/base-seg.pt`, prepare the dataset described in `data/segmentation/README.md`, and run:

@@ -11,7 +11,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from size_estimator.training.dataset import IMAGE_SUFFIXES
-from size_estimator.vision.mask_selection import SelectedMask, SelectionPolicy, select_mask
+from size_estimator.vision.mask_selection import (
+    SelectedMask,
+    SelectionPolicy,
+    mask_containment_and_expansion,
+    select_mask,
+)
 
 FloatArray = NDArray[np.float32]
 BoolArray = NDArray[np.bool_]
@@ -35,6 +40,7 @@ class HybridBenchmarkConfig:
     trigger_confidence: float
     trigger_quality: float
     fallback_policy: SelectionPolicy
+    minimum_primary_containment: float = 0.0
 
 
 @dataclass(slots=True)
@@ -168,12 +174,25 @@ def benchmark_hybrid_main_object_selection(
     trigger_confidences: tuple[float, ...] = (0.18, 0.2, 0.25, 0.3, 0.35),
     trigger_qualities: tuple[float, ...] = (0.2, 0.25, 0.3),
     fallback_policies: tuple[SelectionPolicy, ...] = ("balanced", "salient"),
+    minimum_primary_containments: tuple[float, ...] = (0.0,),
+    fallback_image_size: int = 1024,
+    fallback_confidence_threshold: float = 0.8,
+    minimum_expansion: float = 1.15,
+    maximum_expansion: float = 20.0,
     device: str = "0",
 ) -> dict[str, Any]:
-    """Tune the real YOLO-to-SAM2 fallback decision on the same labeled images."""
-    _validate_options(sample_size, (640, 1024), trigger_confidences)
+    """Tune a primary-to-fallback mask decision on the same labeled images."""
+    _validate_options(sample_size, (640, fallback_image_size), trigger_confidences)
     if not trigger_qualities or any(not 0.0 < value <= 1.0 for value in trigger_qualities):
         raise ValueError("Trigger qualities must be inside (0, 1]")
+    if not 0.0 < fallback_confidence_threshold <= 1.0:
+        raise ValueError("Fallback confidence must be inside (0, 1]")
+    if not minimum_primary_containments or any(
+        not 0.0 <= value <= 1.0 for value in minimum_primary_containments
+    ):
+        raise ValueError("Minimum containments must be inside [0, 1]")
+    if minimum_expansion <= 0.0 or maximum_expansion < minimum_expansion:
+        raise ValueError("Fallback expansion bounds are invalid")
     image_directory = dataset_root / "images" / split
     label_directory = dataset_root / "labels" / split
     images = sorted(
@@ -190,12 +209,17 @@ def benchmark_hybrid_main_object_selection(
     except ImportError as error:
         raise RuntimeError("Install the YOLO dependencies before benchmarking.") from error
     primary_model = YOLO(str(primary_model_path))
-    fallback_model = SAM(str(fallback_model_path))
+    fallback_model = (
+        SAM(str(fallback_model_path))
+        if "sam" in fallback_model_path.stem.lower()
+        else YOLO(str(fallback_model_path))
+    )
     configs = tuple(
-        HybridBenchmarkConfig(confidence, quality, policy)
+        HybridBenchmarkConfig(confidence, quality, policy, containment)
         for confidence in trigger_confidences
         for quality in trigger_qualities
         for policy in fallback_policies
+        for containment in minimum_primary_containments
     )
     accumulators = {config: _HybridAccumulator([], {}) for config in configs}
     started = time.perf_counter()
@@ -218,8 +242,8 @@ def benchmark_hybrid_main_object_selection(
         primary_result = primary_batch[0]
         fallback_batch: Any = fallback_model.predict(
             source=frame,
-            imgsz=1024,
-            conf=0.25,
+            imgsz=fallback_image_size,
+            conf=min(0.25, fallback_confidence_threshold),
             device=device,
             verbose=False,
             max_det=100,
@@ -229,11 +253,28 @@ def benchmark_hybrid_main_object_selection(
         fallback_masks, fallback_confidences = _prediction_arrays(fallback_result)
         primary = select_mask(primary_masks, primary_confidences, 0.15, "largest")
         fallbacks = {
-            policy: select_mask(fallback_masks, fallback_confidences, 0.8, policy)
+            policy: select_mask(
+                fallback_masks,
+                fallback_confidences,
+                fallback_confidence_threshold,
+                policy,
+            )
             for policy in fallback_policies
         }
         for config in configs:
-            selected, source = _hybrid_decision(primary, fallbacks[config.fallback_policy], config)
+            fallback = fallbacks[config.fallback_policy]
+            selected, source = _hybrid_decision(primary, fallback, config)
+            selected, source = _apply_containment_gate(
+                primary,
+                fallback,
+                selected,
+                source,
+                config,
+                width,
+                height,
+                minimum_expansion,
+                maximum_expansion,
+            )
             accumulator = accumulators[config]
             accumulator.sources[source] = accumulator.sources.get(source, 0) + 1
             if selected is None:
@@ -248,7 +289,11 @@ def benchmark_hybrid_main_object_selection(
     ]
     best = max(
         summaries,
-        key=lambda row: (float(row["mean_iou"]), float(row["iou50_rate"])),
+        key=lambda row: (
+            float(row["mean_iou"]),
+            float(row["iou50_rate"]),
+            float(row["minimum_primary_containment"]),
+        ),
     )
     return {
         "primary_model": str(primary_model_path.resolve()),
@@ -258,6 +303,11 @@ def benchmark_hybrid_main_object_selection(
         "split": split,
         "selection_seed": seed,
         "sample_size": sample_size,
+        "fallback_image_size": fallback_image_size,
+        "fallback_confidence_threshold": fallback_confidence_threshold,
+        "minimum_primary_containments": list(minimum_primary_containments),
+        "minimum_expansion": minimum_expansion,
+        "maximum_expansion": maximum_expansion,
         "sampled_images": [path.name for path in chosen],
         "configs": summaries,
         "best": best,
@@ -360,9 +410,37 @@ def _hybrid_decision(
         and fallback is not None
         and (primary is None or fallback.quality_score >= primary.quality_score)
     ):
-        selected, source = fallback, "sam2-fallback"
+        selected, source = fallback, "fallback"
     if selected is None or selected.quality_score < 0.25:
         return None, "rejected"
+    return selected, source
+
+
+def _apply_containment_gate(
+    primary: SelectedMask | None,
+    fallback: SelectedMask | None,
+    selected: SelectedMask | None,
+    source: str,
+    config: HybridBenchmarkConfig,
+    width: int,
+    height: int,
+    minimum_expansion: float,
+    maximum_expansion: float,
+) -> tuple[SelectedMask | None, str]:
+    if (
+        source != "fallback"
+        or primary is None
+        or fallback is None
+        or config.minimum_primary_containment <= 0.0
+    ):
+        return selected, source
+    primary_mask = _resize_bool_mask(primary.mask, width, height)
+    fallback_mask = _resize_bool_mask(fallback.mask, width, height)
+    containment, expansion = mask_containment_and_expansion(primary_mask, fallback_mask)
+    if containment < config.minimum_primary_containment or not (
+        minimum_expansion <= expansion <= maximum_expansion
+    ):
+        return primary, "trained-yolo"
     return selected, source
 
 
@@ -384,6 +462,7 @@ def _summarize_hybrid(
         "trigger_confidence": config.trigger_confidence,
         "trigger_quality": config.trigger_quality,
         "fallback_policy": config.fallback_policy,
+        "minimum_primary_containment": config.minimum_primary_containment,
         "mean_iou": float(ious.mean()),
         "median_iou": float(np.median(ious)),
         "iou50_rate": float(np.count_nonzero(ious >= 0.5) / sample_size),

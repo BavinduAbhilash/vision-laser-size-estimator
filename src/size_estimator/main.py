@@ -74,14 +74,36 @@ def create_segmenter(config: AppConfig) -> ObjectSegmenter:
     )
     if config.segmentation.backend == "yolo":
         return primary
-    return HybridSegmenter(
-        primary,
+    point_corrector = (
         Sam2Segmenter(
             model_path=config.segmentation.fallback_model_path,
             confidence_threshold=config.segmentation.fallback_confidence_threshold,
             device=config.segmentation.device,
             selection_policy="salient",
-        ),
+        )
+        if config.segmentation.fallback_model_path.is_file()
+        else None
+    )
+    if config.segmentation.refinement_model_path.is_file():
+        return HybridSegmenter(
+            primary,
+            YoloSegmenter(
+                model_path=config.segmentation.refinement_model_path,
+                confidence_threshold=config.segmentation.refinement_confidence_threshold,
+                device=config.segmentation.device,
+                image_size=config.segmentation.refinement_image_size,
+                selection_policy="salient",
+                model_source="yoloe-open-vocabulary-refinement",
+            ),
+            point_corrector=point_corrector,
+            minimum_primary_containment=config.segmentation.minimum_primary_containment,
+            minimum_expansion=config.segmentation.minimum_fallback_expansion,
+            maximum_expansion=config.segmentation.maximum_fallback_expansion,
+        )
+    if point_corrector is not None:
+        return HybridSegmenter(primary, point_corrector)
+    raise FileNotFoundError(
+        "Hybrid segmentation requires a local refinement or fallback checkpoint."
     )
 
 

@@ -29,3 +29,5 @@ models/*
 !models/sam2.1_t.pt
 !models/sam2.1-t.benchmark.json
 !models/hybrid-seg.benchmark.json
+!models/yoloe-26s-seg-pf.pt
+!models/yolo-yoloe26s-containment.benchmark.json

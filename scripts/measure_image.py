@@ -24,6 +24,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", type=Path, default=Path("models/yolo-seg.pt"))
     parser.add_argument("--calibration", type=Path)
     parser.add_argument("--confidence", type=float, default=0.15)
+    parser.add_argument(
+        "--refinement-model",
+        type=Path,
+        default=Path("models/yoloe-26s-seg-pf.pt"),
+    )
+    parser.add_argument("--refinement-confidence", type=float, default=0.05)
+    parser.add_argument("--minimum-primary-containment", type=float, default=0.8)
     parser.add_argument("--fallback-model", type=Path, default=Path("models/sam2.1_t.pt"))
     parser.add_argument("--fallback-confidence", type=float, default=0.8)
     parser.add_argument("--yolo-only", action="store_true")
@@ -52,6 +59,9 @@ def build_image_config(config: AppConfig, args: argparse.Namespace) -> AppConfig
             "model_path": args.model,
             "confidence_threshold": args.confidence,
             "device": args.device,
+            "refinement_model_path": args.refinement_model,
+            "refinement_confidence_threshold": args.refinement_confidence,
+            "minimum_primary_containment": args.minimum_primary_containment,
             "fallback_model_path": args.fallback_model,
             "fallback_confidence_threshold": args.fallback_confidence,
         }
@@ -83,6 +93,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"Segmentation model not found: {args.model}")
     if not args.yolo_only and not args.fallback_model.is_file():
         parser.error(f"SAM2 fallback model not found: {args.fallback_model}")
+    if not args.yolo_only and not args.refinement_model.is_file():
+        parser.error(f"YOLOE refinement model not found: {args.refinement_model}")
     injected_distance = args.distance_m if args.distance_m is not None else args.distance_mm
     if injected_distance <= 0.0:
         parser.error("The injected distance must be positive")
@@ -90,6 +102,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--confidence must be between zero and one")
     if not 0.0 <= args.fallback_confidence <= 1.0:
         parser.error("--fallback-confidence must be between zero and one")
+    if not 0.0 <= args.refinement_confidence <= 1.0:
+        parser.error("--refinement-confidence must be between zero and one")
+    if not 0.0 <= args.minimum_primary_containment <= 1.0:
+        parser.error("--minimum-primary-containment must be between zero and one")
     if args.cell_size_mm is not None and args.cell_size_mm <= 0.0:
         parser.error("--cell-size-mm must be positive")
 

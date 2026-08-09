@@ -227,18 +227,27 @@ segmentation:
   backend: hybrid
   model_path: models/yolo-seg.pt
   confidence_threshold: 0.15
+  refinement_model_path: models/yoloe-26s-seg-pf.pt
+  refinement_confidence_threshold: 0.05
+  refinement_image_size: 640
+  minimum_primary_containment: 0.8
+  minimum_fallback_expansion: 1.15
+  maximum_fallback_expansion: 20.0
   fallback_model_path: models/sam2.1_t.pt
   fallback_confidence_threshold: 0.8
   device: "0"
 ```
 
 The trained YOLO model runs first using the benchmark-selected largest-mask policy. Missing,
-low-confidence, tiny, or geometrically implausible masks trigger SAM2. A saliency score penalizes
-tiny fragments and full-frame wall/floor masks. The upload service also withholds physical size
-when the final mask fails its quality gate. Model provenance is shown in the UI, so a SAM2 result
-is never presented as output from the custom-trained model. Use `backend: yolo` to disable the
-fallback. The application does not download weights automatically and reports a direct error when
-a configured file or optional package is missing.
+low-confidence, tiny, or geometrically implausible masks trigger prompt-free YOLOE. A saliency
+score penalizes tiny fragments and full-frame wall/floor masks. The YOLOE result replaces the
+primary only when it contains at least 80% of the primary mask and is 1.15x to 20x larger; this
+prevents an unrelated open-vocabulary detection from taking over. SAM2 is kept separate for the
+user-guided **Correct mask** click. The upload service withholds physical size when the final mask
+fails its quality gate. Model provenance is shown in the UI, so upstream refinement is never
+presented as output from the custom-trained model. Use `backend: yolo` to disable refinement. The
+application does not download weights automatically and reports a direct error when a configured
+file or optional package is missing.
 
 ### Train a distance-balanced object mask
 
@@ -341,13 +350,14 @@ Use `--device cpu` on a computer without a compatible NVIDIA GPU. The dashboard 
 and port 8765; every setting can be overridden with `--help`.
 
 At the top of the UI, drop or select any decodable JPEG, PNG, or WebP image, including an image
-exported by WhatsApp. The trained model identifies the main mask and the quality gate invokes SAM2
-when YOLO returns a weak fragment. If the intended object is ambiguous, choose **Correct mask**
-and click inside it; the click selects the strongest complete SAM2 candidate containing that
-point. Enter or slide the separate external distance from 0.01 to 10.00 m and change the physical
-square side if needed. The annotated image, model source, confidence, geometry quality, width,
-height, visible area, projected square dimensions, and cell count update in the browser. Changing
-only distance reuses the detected mask instead of running inference again.
+exported by WhatsApp. The custom model identifies the main mask and a containment-gated YOLOE
+stage can expand a weak fragment into a compatible complete-object mask. If the intended object is
+ambiguous, choose **Correct mask** and click inside it; the click selects the strongest complete
+SAM2 candidate containing that point. Enter or slide the separate external distance from 0.01 to
+10.00 m and change the physical square side if needed. The annotated image, model source,
+confidence, geometry quality, width, height, visible area, projected square dimensions, and cell
+count update in the browser. Changing only distance reuses the detected mask instead of running
+inference again.
 
 To watch a different training run in the same UI:
 
@@ -377,17 +387,21 @@ was 640 px, confidence 0.15, and largest-mask selection: 0.5056 mean IoU, 54.0% 
 IoU >= 0.50, and a 94.0% detection rate. Automatic SAM2 was separately evaluated on 100 images at
 1024 px; its best balanced policy reached 0.2705 mean IoU, 29.0% at IoU >= 0.50, and 100% detection.
 On the same seeded 100-image sample, YOLO alone reached 0.5214 mean IoU / 57.0% IoU >= 0.50,
-while the best joint fallback setting reached 0.4764 / 51.0% and chose SAM2 on 28 images.
-Consequently, the runtime uses the measured 0.25 confidence and 0.25 geometry gates only to rescue
-weak cases; SAM2 is not presented as a universal improvement. The complete reproducible reports,
-including seed and sampled image IDs, are stored in `models/yolo-seg.benchmark.json`,
-`models/yolo-seg.benchmark-100.json`, `models/sam2.1-t.benchmark.json`, and
-`models/hybrid-seg.benchmark.json`.
+while automatic SAM2 fallback reached 0.4764 / 51.0% and was therefore not adopted as a general
+automatic replacement. Prompt-free YOLOE-26s alone reached 0.4344 / 47.0%, but the
+containment-gated custom-YOLO-to-YOLOE cascade improved the same joint sample to 0.5303 mean IoU,
+58.0% IoU >= 0.50, and selected YOLOE on only 7 of 100 images. The best equal-scoring conservative
+configuration uses 0.25 confidence and geometry triggers, 80% minimum primary containment, and a
+1.15x to 20x expansion range. The complete reproducible reports, including seed and sampled image
+IDs, are stored in `models/yolo-seg.benchmark.json`, `models/yolo-seg.benchmark-100.json`,
+`models/sam2.1-t.benchmark.json`, `models/hybrid-seg.benchmark.json`, and
+`models/yolo-yoloe26s-containment.benchmark.json`.
 
 Run the benchmark on at least 100 labeled images with:
 
 ```powershell
 py -m uv run python scripts/benchmark_segmentation.py --model models/yolo-seg.pt --sample-size 200 --device 0
+py -m uv run python scripts/benchmark_hybrid.py --model models/yolo-seg.pt --fallback-model models/yoloe-26s-seg-pf.pt --sample-size 100 --fallback-image-size 640 --fallback-confidence 0.05 --minimum-containments 0.5 0.7 0.8 0.9 --device 0 --output models/yolo-yoloe26s-containment.benchmark.json
 ```
 
 These are mask-IoU results, not background-dominated pixel accuracy. They do **not** establish 99%

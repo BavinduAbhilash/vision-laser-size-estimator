@@ -22,6 +22,16 @@ class FakeSegmenter:
         return self.result
 
 
+class FakePointSegmenter(FakeSegmenter):
+    def __init__(self, segment_result: SegmentationResult) -> None:
+        super().__init__(segment_result)
+        self.point: tuple[int, int] | None = None
+
+    def segment_at_point(self, frame: UInt8Image, x: int, y: int) -> SegmentationResult:
+        self.point = (x, y)
+        return self.result
+
+
 def result(
     *,
     confidence: float,
@@ -147,3 +157,86 @@ def test_hybrid_withholds_result_when_all_masks_are_below_quality_gate() -> None
     assert selected.model_source == "quality-gate"
     assert selected.selection_reason is not None
     assert "withheld" in selected.selection_reason
+
+
+def test_containment_gate_accepts_a_complete_expansion() -> None:
+    primary = FakeSegmenter(
+        result(
+            confidence=0.16,
+            quality=0.80,
+            source="trained-yolo",
+            rectangle=(30, 30, 60, 60),
+        )
+    )
+    fallback = FakeSegmenter(
+        result(
+            confidence=0.75,
+            quality=0.90,
+            source="yoloe-open-vocabulary-refinement",
+            rectangle=(20, 20, 70, 70),
+        )
+    )
+    segmenter = HybridSegmenter(primary, fallback, minimum_primary_containment=0.8)
+    segmenter.load()
+
+    selected = segmenter.segment(np.zeros((100, 100, 3), dtype=np.uint8))
+
+    assert selected.model_source == "yoloe-open-vocabulary-refinement"
+    assert selected.selection_reason is not None
+    assert "100.0% containment" in selected.selection_reason
+
+
+def test_containment_gate_rejects_an_unrelated_fallback() -> None:
+    primary = FakeSegmenter(
+        result(
+            confidence=0.16,
+            quality=0.80,
+            source="trained-yolo",
+            rectangle=(15, 15, 45, 45),
+        )
+    )
+    fallback = FakeSegmenter(
+        result(
+            confidence=0.75,
+            quality=0.90,
+            source="yoloe-open-vocabulary-refinement",
+            rectangle=(55, 55, 95, 95),
+        )
+    )
+    segmenter = HybridSegmenter(primary, fallback, minimum_primary_containment=0.8)
+    segmenter.load()
+
+    selected = segmenter.segment(np.zeros((100, 100, 3), dtype=np.uint8))
+
+    assert selected.model_source == "trained-yolo"
+    assert selected.selection_reason is not None
+    assert "rejected by containment gate" in selected.selection_reason
+
+
+def test_separate_point_corrector_is_used_for_user_guidance() -> None:
+    primary_result = result(
+        confidence=0.90,
+        quality=0.90,
+        source="trained-yolo",
+        rectangle=(20, 20, 80, 80),
+    )
+    point_result = result(
+        confidence=0.98,
+        quality=0.95,
+        source="sam2-point-prompt",
+        rectangle=(10, 10, 90, 90),
+    )
+    point_corrector = FakePointSegmenter(point_result)
+    segmenter = HybridSegmenter(
+        FakeSegmenter(primary_result),
+        FakeSegmenter(primary_result),
+        point_corrector=point_corrector,
+    )
+    segmenter.load()
+
+    selected = segmenter.segment_at_point(np.zeros((100, 100, 3), dtype=np.uint8), 40, 60)
+
+    assert segmenter.point_correction_available is True
+    assert point_corrector.loaded is True
+    assert point_corrector.point == (40, 60)
+    assert selected.model_source == "sam2-point-prompt"

@@ -33,8 +33,20 @@ class SegmentationConfig(BaseModel):
     confidence_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
     device: str = "cpu"
     image_size: int = Field(default=640, gt=0)
+    refinement_model_path: Path = Path("models/yoloe-26s-seg-pf.pt")
+    refinement_confidence_threshold: float = Field(default=0.05, ge=0.0, le=1.0)
+    refinement_image_size: int = Field(default=640, gt=0)
+    minimum_primary_containment: float = Field(default=0.8, ge=0.0, le=1.0)
+    minimum_fallback_expansion: float = Field(default=1.15, gt=0.0)
+    maximum_fallback_expansion: float = Field(default=20.0, gt=0.0)
     fallback_model_path: Path = Path("models/sam2.1_t.pt")
     fallback_confidence_threshold: float = Field(default=0.8, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def validate_fallback_expansion(self) -> SegmentationConfig:
+        if self.maximum_fallback_expansion < self.minimum_fallback_expansion:
+            raise ValueError("Maximum fallback expansion must be at least the minimum")
+        return self
 
 
 class SerialConfig(BaseModel):

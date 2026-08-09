@@ -10,7 +10,7 @@ from size_estimator.training.benchmark import benchmark_hybrid_main_object_selec
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Tune the YOLO-to-SAM2 quality fallback on at least 100 labeled web images"
+        description="Tune a primary-to-fallback mask decision on 100+ labeled web images"
     )
     parser.add_argument("--model", type=Path, default=Path("models/yolo-seg.pt"))
     parser.add_argument("--fallback-model", type=Path, default=Path("models/sam2.1_t.pt"))
@@ -36,6 +36,11 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         default=["balanced", "salient"],
     )
+    parser.add_argument("--fallback-image-size", type=int, default=1024)
+    parser.add_argument("--fallback-confidence", type=float, default=0.8)
+    parser.add_argument("--minimum-containments", type=float, nargs="+", default=[0.0])
+    parser.add_argument("--minimum-expansion", type=float, default=1.15)
+    parser.add_argument("--maximum-expansion", type=float, default=20.0)
     parser.add_argument("--device", default="0")
     parser.add_argument(
         "--output",
@@ -57,6 +62,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         trigger_confidences=tuple(args.trigger_confidences),
         trigger_qualities=tuple(args.trigger_qualities),
         fallback_policies=tuple(args.fallback_policies),
+        minimum_primary_containments=tuple(args.minimum_containments),
+        fallback_image_size=args.fallback_image_size,
+        fallback_confidence_threshold=args.fallback_confidence,
+        minimum_expansion=args.minimum_expansion,
+        maximum_expansion=args.maximum_expansion,
         device=args.device,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -68,6 +78,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"trigger_conf={best['trigger_confidence']} "
         f"trigger_quality={best['trigger_quality']} "
         f"fallback={best['fallback_policy']} mean IoU={best['mean_iou']:.4f} "
+        f"containment={best['minimum_primary_containment']} "
         f"IoU50={best['iou50_rate']:.1%} sources={best['source_counts']}"
     )
     print(f"Report: {args.output.resolve()}")

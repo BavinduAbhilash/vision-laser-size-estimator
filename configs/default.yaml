@@ -18,6 +18,14 @@ segmentation:
   backend: mock
   model_path: models/yolo-seg.pt
   confidence_threshold: 0.5
+  refinement_model_path: models/yoloe-26s-seg-pf.pt
+  refinement_confidence_threshold: 0.05
+  refinement_image_size: 640
+  minimum_primary_containment: 0.8
+  minimum_fallback_expansion: 1.15
+  maximum_fallback_expansion: 20.0
+  fallback_model_path: models/sam2.1_t.pt
+  fallback_confidence_threshold: 0.8
   device: cpu
 
 serial:

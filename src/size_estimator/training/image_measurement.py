@@ -64,6 +64,9 @@ class ImageMeasurementService:
         *,
         device: str = "0",
         confidence_threshold: float = 0.15,
+        refinement_model_path: Path = Path("models/yoloe-26s-seg-pf.pt"),
+        refinement_confidence_threshold: float = 0.05,
+        minimum_primary_containment: float = 0.8,
         fallback_model_path: Path = Path("models/sam2.1_t.pt"),
         fallback_confidence_threshold: float = 0.8,
         minimum_accepted_quality: float = 0.25,
@@ -79,6 +82,10 @@ class ImageMeasurementService:
             raise ValueError("confidence_threshold must be between zero and one")
         if not 0.0 <= fallback_confidence_threshold <= 1.0:
             raise ValueError("fallback_confidence_threshold must be between zero and one")
+        if not 0.0 <= refinement_confidence_threshold <= 1.0:
+            raise ValueError("refinement_confidence_threshold must be between zero and one")
+        if not 0.0 <= minimum_primary_containment <= 1.0:
+            raise ValueError("minimum_primary_containment must be between zero and one")
         if not 0.0 <= minimum_accepted_quality <= 1.0:
             raise ValueError("minimum_accepted_quality must be between zero and one")
         if max_upload_bytes <= 0 or max_image_pixels <= 0 or cache_size <= 0:
@@ -87,12 +94,16 @@ class ImageMeasurementService:
         self.calibration_path = calibration_path
         self.device = device
         self.confidence_threshold = confidence_threshold
+        self.refinement_model_path = refinement_model_path
+        self.refinement_confidence_threshold = refinement_confidence_threshold
+        self.minimum_primary_containment = minimum_primary_containment
         self.fallback_model_path = fallback_model_path
         self.fallback_confidence_threshold = fallback_confidence_threshold
         self.minimum_accepted_quality = minimum_accepted_quality
         self.max_upload_bytes = max_upload_bytes
         self.max_image_pixels = max_image_pixels
         self._base_intrinsics = intrinsics or load_calibration(calibration_path)
+        self._segmenter: ObjectSegmenter
         if segmenter is None:
             primary: ObjectSegmenter = YoloSegmenter(
                 model_path,
@@ -101,19 +112,34 @@ class ImageMeasurementService:
                 image_size=640,
                 selection_policy="largest",
             )
-            self._segmenter = (
-                HybridSegmenter(
-                    primary,
-                    Sam2Segmenter(
-                        fallback_model_path,
-                        fallback_confidence_threshold,
-                        device,
-                        selection_policy="salient",
-                    ),
+            point_corrector = (
+                Sam2Segmenter(
+                    fallback_model_path,
+                    fallback_confidence_threshold,
+                    device,
+                    selection_policy="salient",
                 )
                 if fallback_model_path.is_file()
-                else primary
+                else None
             )
+            if refinement_model_path.is_file():
+                self._segmenter = HybridSegmenter(
+                    primary,
+                    YoloSegmenter(
+                        refinement_model_path,
+                        refinement_confidence_threshold,
+                        device,
+                        image_size=640,
+                        selection_policy="salient",
+                        model_source="yoloe-open-vocabulary-refinement",
+                    ),
+                    point_corrector=point_corrector,
+                    minimum_primary_containment=minimum_primary_containment,
+                )
+            elif point_corrector is not None:
+                self._segmenter = HybridSegmenter(primary, point_corrector)
+            else:
+                self._segmenter = primary
         else:
             self._segmenter = segmenter
         self._provided_segmenter = segmenter is not None
@@ -132,11 +158,12 @@ class ImageMeasurementService:
         return {
             "ready": model_available,
             "model": str(self.model_path),
+            "refinement_model": str(self.refinement_model_path),
+            "refinement_available": self.refinement_model_path.is_file(),
+            "minimum_primary_containment": self.minimum_primary_containment,
             "fallback_model": str(self.fallback_model_path),
             "fallback_available": self.fallback_model_path.is_file(),
-            "point_correction_available": callable(
-                getattr(self._segmenter, "segment_at_point", None)
-            ),
+            "point_correction_available": self._point_correction_available(),
             "device": self.device,
             "confidence_threshold": self.confidence_threshold,
             "min_distance_m": MIN_DISTANCE_M,
@@ -154,9 +181,13 @@ class ImageMeasurementService:
             },
             "message": (
                 (
-                    "Trained YOLO is ready with SAM2 quality fallback."
-                    if self.fallback_model_path.is_file()
-                    else "Trained YOLO is ready; SAM2 quality fallback is unavailable."
+                    "Trained YOLO is ready with containment-gated YOLOE refinement and "
+                    "separate SAM2 click correction."
+                    if self.refinement_model_path.is_file() and self.fallback_model_path.is_file()
+                    else (
+                        "Trained YOLO is ready; one or more optional refinement models "
+                        "are unavailable."
+                    )
                 )
                 if model_available
                 else f"Trained model not found: {self.model_path}"
@@ -459,3 +490,9 @@ class ImageMeasurementService:
     def _trim_cache(cache: OrderedDict[str, Any], maximum_size: int) -> None:
         while len(cache) > maximum_size:
             cache.popitem(last=False)
+
+    def _point_correction_available(self) -> bool:
+        declared = getattr(self._segmenter, "point_correction_available", None)
+        if declared is not None:
+            return bool(declared)
+        return callable(getattr(self._segmenter, "segment_at_point", None))

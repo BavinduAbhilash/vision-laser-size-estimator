@@ -19,12 +19,14 @@ class YoloSegmenter:
         *,
         image_size: int = 640,
         selection_policy: SelectionPolicy = "largest",
+        model_source: str = "trained-yolo",
     ) -> None:
         self._model_path = model_path
         self._confidence_threshold = confidence_threshold
         self._device = device
         self._image_size = image_size
         self._selection_policy = selection_policy
+        self._model_source = model_source
         self._model: Any | None = None
 
     def load(self) -> None:
@@ -53,7 +55,7 @@ class YoloSegmenter:
             return SegmentationResult(
                 mask=np.zeros(frame.shape[:2], dtype=np.uint8),
                 confidence=0.0,
-                model_source="trained-yolo",
+                model_source=self._model_source,
                 selection_reason="No YOLO mask passed the confidence threshold.",
             )
 
@@ -70,7 +72,7 @@ class YoloSegmenter:
             return SegmentationResult(
                 mask=np.zeros(frame.shape[:2], dtype=np.uint8),
                 confidence=0.0,
-                model_source="trained-yolo",
+                model_source=self._model_source,
                 selection_reason="No YOLO mask passed the confidence threshold.",
             )
         primary_index = selected.index
@@ -87,7 +89,7 @@ class YoloSegmenter:
             confidence=selected.confidence,
             class_id=class_id,
             class_name=class_name,
-            model_source="trained-yolo",
+            model_source=self._model_source,
             quality_score=selected.quality_score,
             selection_reason=f"Selected by {selected.selection_policy} mask policy.",
         )
