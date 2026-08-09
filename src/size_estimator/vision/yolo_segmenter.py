@@ -6,14 +6,25 @@ from typing import Any
 import numpy as np
 
 from size_estimator.domain.models import SegmentationResult, UInt8Image
+from size_estimator.vision.mask_selection import SelectionPolicy, select_mask
 from size_estimator.vision.segmenter import resize_binary_mask
 
 
 class YoloSegmenter:
-    def __init__(self, model_path: Path, confidence_threshold: float, device: str = "cpu") -> None:
+    def __init__(
+        self,
+        model_path: Path,
+        confidence_threshold: float,
+        device: str = "cpu",
+        *,
+        image_size: int = 640,
+        selection_policy: SelectionPolicy = "largest",
+    ) -> None:
         self._model_path = model_path
         self._confidence_threshold = confidence_threshold
         self._device = device
+        self._image_size = image_size
+        self._selection_policy = selection_policy
         self._model: Any | None = None
 
     def load(self) -> None:
@@ -35,22 +46,37 @@ class YoloSegmenter:
             source=frame,
             conf=self._confidence_threshold,
             device=self._device,
+            imgsz=self._image_size,
             verbose=False,
         )
-        if not results or results[0].masks is None:
+        if not results or results[0].masks is None or results[0].boxes is None:
             return SegmentationResult(
                 mask=np.zeros(frame.shape[:2], dtype=np.uint8),
                 confidence=0.0,
+                model_source="trained-yolo",
+                selection_reason="No YOLO mask passed the confidence threshold.",
             )
 
         result = results[0]
-        masks = result.masks.data.cpu().numpy()
-        areas = masks.reshape(masks.shape[0], -1).sum(axis=1)
-        primary_index = int(np.argmax(areas))
-        raw_mask = np.where(masks[primary_index] >= 0.5, 255, 0).astype(np.uint8)
+        masks = np.asarray(result.masks.data.cpu().numpy(), dtype=np.float32)
+        confidences = np.asarray(result.boxes.conf.cpu().numpy(), dtype=np.float32)
+        selected = select_mask(
+            masks,
+            confidences,
+            self._confidence_threshold,
+            self._selection_policy,
+        )
+        if selected is None:
+            return SegmentationResult(
+                mask=np.zeros(frame.shape[:2], dtype=np.uint8),
+                confidence=0.0,
+                model_source="trained-yolo",
+                selection_reason="No YOLO mask passed the confidence threshold.",
+            )
+        primary_index = selected.index
+        raw_mask = np.where(selected.mask, 255, 0).astype(np.uint8)
         mask = resize_binary_mask(raw_mask, frame.shape[1], frame.shape[0])
 
-        confidence = float(result.boxes.conf[primary_index].item())
         class_id = int(result.boxes.cls[primary_index].item())
         names = result.names
         class_name = (
@@ -58,7 +84,10 @@ class YoloSegmenter:
         )
         return SegmentationResult(
             mask=mask,
-            confidence=confidence,
+            confidence=selected.confidence,
             class_id=class_id,
             class_name=class_name,
+            model_source="trained-yolo",
+            quality_score=selected.quality_score,
+            selection_reason=f"Selected by {selected.selection_policy} mask policy.",
         )

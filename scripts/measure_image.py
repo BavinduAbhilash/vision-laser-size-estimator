@@ -23,7 +23,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
     parser.add_argument("--model", type=Path, default=Path("models/yolo-seg.pt"))
     parser.add_argument("--calibration", type=Path)
-    parser.add_argument("--confidence", type=float, default=0.25)
+    parser.add_argument("--confidence", type=float, default=0.15)
+    parser.add_argument("--fallback-model", type=Path, default=Path("models/sam2.1_t.pt"))
+    parser.add_argument("--fallback-confidence", type=float, default=0.8)
+    parser.add_argument("--yolo-only", action="store_true")
     parser.add_argument("--device", default="0")
     parser.add_argument("--cell-size-mm", type=float)
     parser.add_argument("--output-directory", type=Path, default=Path("data/outputs/images"))
@@ -45,10 +48,12 @@ def build_image_config(config: AppConfig, args: argparse.Namespace) -> AppConfig
     camera = config.camera.model_copy(update={"source_path": args.image})
     segmentation = config.segmentation.model_copy(
         update={
-            "backend": "yolo",
+            "backend": "yolo" if args.yolo_only else "hybrid",
             "model_path": args.model,
             "confidence_threshold": args.confidence,
             "device": args.device,
+            "fallback_model_path": args.fallback_model,
+            "fallback_confidence_threshold": args.fallback_confidence,
         }
     )
     calibration = config.calibration
@@ -76,11 +81,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"Image not found: {args.image}")
     if not args.model.is_file():
         parser.error(f"Segmentation model not found: {args.model}")
+    if not args.yolo_only and not args.fallback_model.is_file():
+        parser.error(f"SAM2 fallback model not found: {args.fallback_model}")
     injected_distance = args.distance_m if args.distance_m is not None else args.distance_mm
     if injected_distance <= 0.0:
         parser.error("The injected distance must be positive")
     if not 0.0 <= args.confidence <= 1.0:
         parser.error("--confidence must be between zero and one")
+    if not 0.0 <= args.fallback_confidence <= 1.0:
+        parser.error("--fallback-confidence must be between zero and one")
     if args.cell_size_mm is not None and args.cell_size_mm <= 0.0:
         parser.error("--cell-size-mm must be positive")
 
@@ -101,6 +110,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     print(f"Visible area: {measurement.visible_area_mm2:.2f} mm^2")
     print(f"Grid cells: {len(measurement.accepted_quadtree_cells)}")
+    print(f"Mask source: {result.segmentation.model_source}")
+    print(f"Mask quality score: {result.segmentation.quality_score:.3f}")
     for warning in measurement.warnings:
         print(f"Warning: {warning}")
     print(f"Annotated image: {image_path}")

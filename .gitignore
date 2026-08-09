@@ -22,3 +22,10 @@ runs/
 yolo*.pt
 models/*
 !models/README.md
+!models/yolo-seg.pt
+!models/yolo-seg.metrics.json
+!models/yolo-seg.benchmark.json
+!models/yolo-seg.benchmark-100.json
+!models/sam2.1_t.pt
+!models/sam2.1-t.benchmark.json
+!models/hybrid-seg.benchmark.json

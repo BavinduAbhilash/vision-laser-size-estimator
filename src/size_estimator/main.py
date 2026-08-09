@@ -18,7 +18,9 @@ from size_estimator.domain.models import CameraIntrinsics, PipelineFrameResult
 from size_estimator.pipeline.measurement_pipeline import MeasurementPipeline
 from size_estimator.simulation.simulated_camera import SimulatedCameraSource
 from size_estimator.simulation.world import SimulationWorld
+from size_estimator.vision.hybrid_segmenter import HybridSegmenter
 from size_estimator.vision.mock_segmenter import MockSegmenter
+from size_estimator.vision.sam2_segmenter import Sam2Segmenter
 from size_estimator.vision.yolo_segmenter import YoloSegmenter
 
 LOGGER = logging.getLogger(__name__)
@@ -63,10 +65,23 @@ def create_distance_sensor(config: AppConfig) -> DistanceSensor:
 def create_segmenter(config: AppConfig) -> ObjectSegmenter:
     if config.segmentation.backend == "mock":
         return MockSegmenter()
-    return YoloSegmenter(
+    primary = YoloSegmenter(
         model_path=config.segmentation.model_path,
         confidence_threshold=config.segmentation.confidence_threshold,
         device=config.segmentation.device,
+        image_size=config.segmentation.image_size,
+        selection_policy="largest",
+    )
+    if config.segmentation.backend == "yolo":
+        return primary
+    return HybridSegmenter(
+        primary,
+        Sam2Segmenter(
+            model_path=config.segmentation.fallback_model_path,
+            confidence_threshold=config.segmentation.fallback_confidence_threshold,
+            device=config.segmentation.device,
+            selection_policy="salient",
+        ),
     )
 
 

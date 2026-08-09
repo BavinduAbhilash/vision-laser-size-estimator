@@ -28,10 +28,13 @@ class CalibrationConfig(BaseModel):
 
 
 class SegmentationConfig(BaseModel):
-    backend: Literal["mock", "yolo"] = "mock"
+    backend: Literal["mock", "yolo", "hybrid"] = "mock"
     model_path: Path = Path("models/yolo-seg.pt")
     confidence_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
     device: str = "cpu"
+    image_size: int = Field(default=640, gt=0)
+    fallback_model_path: Path = Path("models/sam2.1_t.pt")
+    fallback_confidence_threshold: float = Field(default=0.8, ge=0.0, le=1.0)
 
 
 class SerialConfig(BaseModel):

@@ -38,7 +38,11 @@ flowchart LR
     SimCamera -. CameraSource .-> Camera
     SimLaser -. socket serial protocol .-> Laser
     Sync --> Undistort[Calibration and undistortion]
-    Undistort --> Segmenter[ObjectSegmenter]
+    Undistort --> Trained[Trained YOLO]
+    Trained --> Quality{Mask quality gate}
+    Quality -->|strong| Segmenter[Selected object mask]
+    Quality -->|weak or missing| SAM2[SAM2 zero-shot fallback]
+    SAM2 --> Segmenter
     Segmenter --> Mask[Cleaned primary mask]
     Mask --> Projection[Mask-based projection]
     Laser --> Projection
@@ -75,6 +79,17 @@ YOLO and its larger ML dependencies are optional so the mock demo remains lightw
 ```powershell
 py -m uv sync --extra yolo
 ```
+
+If an editor reports `.venv\Scripts\python.exe: No module named pip`, restore pip inside that
+environment and synchronize it again:
+
+```powershell
+.\.venv\Scripts\python.exe -m ensurepip --upgrade
+py -m uv sync --extra yolo
+```
+
+The project uses `uv` for normal package management; the `pip` package is included in the locked
+development environment so VS Code's package discovery also succeeds.
 
 ## Mock demo
 
@@ -202,23 +217,28 @@ Test the configured source with:
 py -m uv run python scripts/test_distance_sensor.py --mode hardware --samples 10
 ```
 
-## YOLO segmentation
+## Hybrid object segmentation
 
 Install the optional backend, place a local Ultralytics segmentation checkpoint under
 `models/`, and update the configuration:
 
 ```yaml
 segmentation:
-  backend: yolo
+  backend: hybrid
   model_path: models/yolo-seg.pt
-  confidence_threshold: 0.5
-  device: cpu
+  confidence_threshold: 0.15
+  fallback_model_path: models/sam2.1_t.pt
+  fallback_confidence_threshold: 0.8
+  device: "0"
 ```
 
-The adapter selects the detected mask with the largest pixel area. Set `device: cuda:0` only
-after installing a CUDA-compatible PyTorch stack. The application does not download weights
-automatically and reports a direct error when the configured file or optional package is
-missing.
+The trained YOLO model runs first using the benchmark-selected largest-mask policy. Missing,
+low-confidence, tiny, or geometrically implausible masks trigger SAM2. A saliency score penalizes
+tiny fragments and full-frame wall/floor masks. The upload service also withholds physical size
+when the final mask fails its quality gate. Model provenance is shown in the UI, so a SAM2 result
+is never presented as output from the custom-trained model. Use `backend: yolo` to disable the
+fallback. The application does not download weights automatically and reports a direct error when
+a configured file or optional package is missing.
 
 ### Train a distance-balanced object mask
 
@@ -300,16 +320,45 @@ Resume an interrupted run with its full optimizer, scheduler, scaler, and EMA st
 py -m uv run python scripts/train_segmentation.py --data data/openimages-generic/dataset.yaml --resume runs/segment/openimages-generic-v1/weights/last.pt --output models/yolo-seg.pt --epochs 30 --image-size 640 --batch 24 --device 0 --workers 0 --patience 8 --project runs/segment --name openimages-generic-v1 --skip-distance-audit
 ```
 
-Watch a run in the local live dashboard:
+#### Start the localhost demonstration
+
+On Windows, double-click `start-demo.cmd` or run this one command from the repository root:
 
 ```powershell
-py -m uv run python scripts/training_dashboard.py --run-directory runs/segment/openimages-generic-v1 --epochs 30
+.\start-demo.cmd
 ```
 
-Open <http://127.0.0.1:8765>. It refreshes every five seconds and displays validation mask
-metrics, the best epoch, training ETA, and NVIDIA utilization, VRAM, and temperature. It also
-shows rotating annotated training images, trainer diagnostics, a clearly labeled real-model
-prediction, and an interactive scientific projection graph.
+The launcher installs the locked YOLO/CUDA dependencies, starts the UI at
+<http://127.0.0.1:8765>, and opens it in the default browser. The equivalent manual commands are:
+
+```powershell
+py -m uv sync --extra yolo
+py -m uv run python scripts/training_dashboard.py --open-browser
+```
+
+Use `--device cpu` on a computer without a compatible NVIDIA GPU. The dashboard defaults to
+`models/yolo-seg.pt`, `configs/calibration.example.yaml`, the completed 30-epoch run directory,
+and port 8765; every setting can be overridden with `--help`.
+
+At the top of the UI, drop or select any decodable JPEG, PNG, or WebP image, including an image
+exported by WhatsApp. The trained model identifies the main mask and the quality gate invokes SAM2
+when YOLO returns a weak fragment. If the intended object is ambiguous, choose **Correct mask**
+and click inside it; the click selects the strongest complete SAM2 candidate containing that
+point. Enter or slide the separate external distance from 0.01 to 10.00 m and change the physical
+square side if needed. The annotated image, model source, confidence, geometry quality, width,
+height, visible area, projected square dimensions, and cell count update in the browser. Changing
+only distance reuses the detected mask instead of running inference again.
+
+To watch a different training run in the same UI:
+
+```powershell
+py -m uv run python scripts/training_dashboard.py --run-directory runs/segment/my-run --epochs 30 --open-browser
+```
+
+The training section refreshes every five seconds and displays validation mask metrics, the best
+epoch, training ETA, and NVIDIA utilization, VRAM, and temperature. It also shows rotating
+annotated training images, trainer diagnostics, a clearly labeled real-model prediction, and an
+interactive scientific projection graph.
 The external-distance control spans 0.01–10.00 m. Change it, the focal length, and physical cell
 side to inspect the inverse
 `cell_px = focal_px * cell_mm / distance_mm` relationship and the renderer's 3–96 pixel clamps.
@@ -320,11 +369,38 @@ images. Its official best checkpoint was epoch 29. Validation mask precision/rec
 the same checkpoint achieved 55.44%/41.82% precision/recall, 43.85% mask mAP50, and 30.32% mask
 mAP50–95. Exact held-out metrics are written to `models/yolo-seg.metrics.json`.
 
+#### Main-object optimization benchmark
+
+The selection policy was optimized on seeded random samples of labeled Open Images V7 web photos,
+not on the untouched test split. The custom model evaluated 200 validation images. Its best setting
+was 640 px, confidence 0.15, and largest-mask selection: 0.5056 mean IoU, 54.0% of images at
+IoU >= 0.50, and a 94.0% detection rate. Automatic SAM2 was separately evaluated on 100 images at
+1024 px; its best balanced policy reached 0.2705 mean IoU, 29.0% at IoU >= 0.50, and 100% detection.
+On the same seeded 100-image sample, YOLO alone reached 0.5214 mean IoU / 57.0% IoU >= 0.50,
+while the best joint fallback setting reached 0.4764 / 51.0% and chose SAM2 on 28 images.
+Consequently, the runtime uses the measured 0.25 confidence and 0.25 geometry gates only to rescue
+weak cases; SAM2 is not presented as a universal improvement. The complete reproducible reports,
+including seed and sampled image IDs, are stored in `models/yolo-seg.benchmark.json`,
+`models/yolo-seg.benchmark-100.json`, `models/sam2.1-t.benchmark.json`, and
+`models/hybrid-seg.benchmark.json`.
+
+Run the benchmark on at least 100 labeled images with:
+
+```powershell
+py -m uv run python scripts/benchmark_segmentation.py --model models/yolo-seg.pt --sample-size 200 --device 0
+```
+
+These are mask-IoU results, not background-dominated pixel accuracy. They do **not** establish 99%
+accuracy on arbitrary pictures. “Main object” can be subjective, and Open Images annotations are
+not exhaustive for every visible object. A genuine 99% requirement needs a defined metric and a
+representative, fully labeled acceptance set from the target camera/domain. The UI's model score
+is also not the same thing as measured accuracy.
+
 #### Measure one image with an injected distance
 
-Until the physical laser is connected, inject its reading explicitly. The segmenter selects the
-largest detected mask as the main object, and the projection layer covers that mask with a regular
-physical grid whose pixel cells become smaller as distance increases:
+Until the physical laser is connected, inject its reading explicitly. The hybrid segmenter applies
+the same quality-gated model selection as the UI, and the projection layer covers the mask with a
+regular physical grid whose pixel cells become smaller as distance increases:
 
 ```powershell
 py -m uv run python scripts/measure_image.py path/to/photo.jpg --distance-m 0.75 --model models/yolo-seg.pt --device 0

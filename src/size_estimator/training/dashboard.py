@@ -8,6 +8,7 @@ import json
 import math
 import subprocess
 import time
+import webbrowser
 from collections.abc import Sequence
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,7 +16,12 @@ from itertools import pairwise
 from pathlib import Path
 from statistics import median
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
+
+from size_estimator.training.image_measurement import (
+    ImageMeasurementError,
+    ImageMeasurementService,
+)
 
 MASK_MAP50 = "metrics/mAP50(M)"
 MASK_MAP5095 = "metrics/mAP50-95(M)"
@@ -40,7 +46,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   <style>
     :root{color-scheme:dark;--bg:#07101f;--panel:#101d31;--line:#223654;--muted:#90a5c2;
       --text:#edf5ff;--cyan:#35d8ff;--green:#66e3a4;--amber:#ffc766;--pink:#ff76a9}
-    *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% -20%,#17355a 0,
+    *{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:radial-gradient(circle at 80% -20%,#17355a 0,
       transparent 38%),var(--bg);color:var(--text);font:15px Inter,Segoe UI,system-ui,sans-serif}
     main{max-width:1180px;margin:auto;padding:28px 22px 42px}.top{display:flex;justify-content:space-between;
       gap:18px;align-items:center;margin-bottom:22px}.eyebrow{color:var(--cyan);font-size:12px;font-weight:700;
@@ -78,15 +84,74 @@ DASHBOARD_HTML = r"""<!doctype html>
     .artifact-info{padding:10px}.artifact-info b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .artifact-info span{color:var(--muted);font-size:11px;display:block;margin-top:4px}.gallery-head{display:flex;
       justify-content:space-between;align-items:center;gap:15px;margin-bottom:14px}.live-note{font-size:12px;color:var(--green)}
-    .error{color:#ff9aac;margin-top:10px}@media(max-width:800px){.grid{grid-template-columns:1fr 1fr}.panels{grid-template-columns:1fr}}
+    .error{color:#ff9aac;margin-top:10px}.measurement-workspace{margin-bottom:18px;border-color:#2d5777;
+      background:linear-gradient(145deg,#12304aee,#0b1729ee)}.workspace-head{display:flex;justify-content:space-between;
+      align-items:flex-start;gap:18px;margin-bottom:17px}.workspace-head h2{font-size:22px;margin:4px 0 5px}.model-pill{color:#07101f;
+      background:var(--green);font-size:11px;font-weight:800;letter-spacing:.12em;padding:7px 10px;border-radius:999px;
+      white-space:nowrap}.measure-layout{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(290px,.8fr);gap:16px}
+    .dropzone{min-height:132px;border:1.5px dashed #3f7297;border-radius:13px;background:#071524;display:flex;
+      flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:21px;cursor:pointer;transition:.2s}
+    .dropzone:hover,.dropzone.dragging{border-color:var(--cyan);background:#0b2035;transform:translateY(-1px)}
+    .dropzone strong{font-size:17px}.dropzone span{color:var(--muted);font-size:12px;margin-top:7px}.file-input{position:absolute;
+      width:1px;height:1px;overflow:hidden;opacity:0}.measurement-stage{min-height:290px;margin-top:12px;border:1px solid var(--line);
+      border-radius:12px;background:repeating-conic-gradient(#07111f 0 25%,#091526 0 50%) 0/22px 22px;display:flex;
+      align-items:center;justify-content:center;overflow:hidden;position:relative}.measurement-stage img{width:100%;max-height:560px;
+      object-fit:contain;display:block}.stage-empty{color:var(--muted);padding:30px;text-align:center}.measure-side{background:#091526;
+      border:1px solid var(--line);border-radius:13px;padding:15px}.measure-control{display:block;margin-bottom:15px}.measure-control .row{
+      display:flex;justify-content:space-between;align-items:center;gap:12px}.distance-inputs{display:grid;grid-template-columns:1fr 88px;
+      gap:9px;align-items:center}.distance-inputs input[type=number]{margin:0}.button-row{display:grid;grid-template-columns:1fr auto;
+      gap:9px;margin-top:4px}button,.download{border:0;border-radius:9px;padding:11px 14px;font:inherit;font-weight:750;cursor:pointer;
+      text-decoration:none;text-align:center}.primary{background:linear-gradient(90deg,var(--cyan),#67e7b1);color:#04111c}.primary:disabled{
+      cursor:not-allowed;opacity:.45}.download{background:#172b43;color:var(--text);border:1px solid var(--line)}.download[hidden]{display:none}
+    .correction{width:100%;margin-top:9px;background:#10253b;color:var(--text);border:1px solid #315273}.correction:disabled{
+      cursor:not-allowed;opacity:.42}.measurement-stage img.selecting{cursor:crosshair;outline:2px solid var(--cyan);outline-offset:-2px}
+    .measure-status{min-height:21px;margin:12px 0;color:var(--muted)}.measure-status.busy{color:var(--cyan)}.measure-status.failed{color:#ff9aac}
+    .measure-result-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}.measure-result{background:#07111f;border-radius:10px;padding:11px;
+      min-width:0}.measure-result span,.measure-result small{display:block;color:var(--muted);font-size:11px}.measure-result b{display:block;
+      font-size:19px;margin:4px 0;overflow:hidden;text-overflow:ellipsis}.object-result{grid-column:1/-1}.measurement-detail{font-size:12px;
+      color:var(--muted);line-height:1.55;margin-top:12px}.measurement-warning{display:none;margin-top:12px;padding:11px;border-radius:9px;
+      color:#ffe1a6;background:#402c124f;border:1px solid #725326;font-size:12px;line-height:1.45}.measurement-warning.visible{display:block}
+    @media(max-width:800px){.grid{grid-template-columns:1fr 1fr}.panels,.measure-layout{grid-template-columns:1fr}}
     @media(max-width:800px){.distance-panels{grid-template-columns:1fr}.gallery{grid-template-columns:1fr 1fr}}
     @media(max-width:480px){.grid,.gallery{grid-template-columns:1fr}.top{align-items:flex-start;flex-direction:column}.controls{grid-template-columns:1fr}}
   </style>
 </head>
 <body><main>
-  <div class="top"><div><div class="eyebrow">Distance-aware segmentation</div><h1>Live training</h1>
-    <div class="sub">Generic-object mask model · auto-refreshes every 5 seconds</div></div>
+  <div class="top"><div><div class="eyebrow">Distance-aware segmentation</div><h1>Object measurement lab</h1>
+    <div class="sub">Upload measurement + live model training · auto-refreshes every 5 seconds</div></div>
     <div id="status" class="status"><span class="dot"></span><span>Connecting…</span></div></div>
+  <section id="measurementWorkspace" class="panel measurement-workspace" data-testid="measurement-workspace">
+    <div class="workspace-head"><div><div class="eyebrow">Interactive inference</div>
+      <h2>Upload an image and measure its main object</h2>
+      <div class="sub">The trained model runs first; a zero-shot SAM2 quality fallback replaces weak or partial masks. Change distance afterward without rerunning inference.</div></div>
+      <span class="model-pill">QUALITY-GATED HYBRID</span></div>
+    <div class="measure-layout">
+      <div><label id="dropZone" class="dropzone" for="uploadInput" data-testid="image-dropzone">
+        <input id="uploadInput" class="file-input" type="file" accept="image/jpeg,image/png,image/webp" data-testid="image-upload">
+        <strong>Drop an image here or click to browse</strong><span>JPEG, PNG, or WebP · maximum 20 MB</span></label>
+        <div class="measurement-stage"><div id="stageEmpty" class="stage-empty">Your model-annotated image will appear here with the main-object outline and distance-based squares.</div>
+          <img id="measurementImage" alt="Uploaded image with real-model object mask and measurement squares" hidden></div></div>
+      <div class="measure-side">
+        <label class="measure-control"><span class="row"><span class="label">Injected distance (laser separate)</span><b id="uploadDistanceLabel">0.75 m</b></span>
+          <span class="distance-inputs"><input id="uploadDistanceRange" type="range" min="0.01" max="10" step="0.01" value="0.75" data-testid="measurement-distance-range">
+          <input id="uploadDistanceInput" type="number" min="0.01" max="10" step="0.01" value="0.75" aria-label="Injected distance in meters" data-testid="measurement-distance-input"></span></label>
+        <label class="measure-control"><span class="row"><span class="label">Physical square side</span><b>millimeters</b></span>
+          <input id="uploadCellInput" type="number" min="0.1" max="1000" step="0.1" value="12" aria-label="Physical square side in millimeters"></label>
+        <div class="button-row"><button id="analyzeButton" class="primary" type="button" disabled data-testid="analyze-upload">Identify main object &amp; measure</button>
+          <a id="downloadMeasurement" class="download" href="#" download="object-measurement.jpg" hidden>Download</a></div>
+        <button id="refineButton" class="correction" type="button" disabled>Correct mask: click the main object</button>
+        <div id="measurementStatus" class="measure-status" role="status" aria-live="polite">Loading model configuration…</div>
+        <div class="measure-result-grid" aria-live="polite">
+          <div class="measure-result object-result"><span>Main object selected</span><b id="measuredObject">—</b><small id="measuredConfidence">Upload an image to run inference</small></div>
+          <div class="measure-result"><span>Estimated width</span><b id="measuredWidth">—</b><small id="measuredWidthAlt">—</small></div>
+          <div class="measure-result"><span>Estimated height</span><b id="measuredHeight">—</b><small id="measuredHeightAlt">—</small></div>
+          <div class="measure-result"><span>Visible surface area</span><b id="measuredArea">—</b><small id="measuredAreaAlt">—</small></div>
+          <div class="measure-result"><span>Distance grid</span><b id="measuredGrid">—</b><small id="measuredCells">—</small></div></div>
+        <div id="measurementDetail" class="measurement-detail">Supported distance: 0.01–10.00 m. Segmentation is learned; physical sizing uses calibrated pinhole projection.</div>
+        <div id="measurementWarnings" class="measurement-warning"></div>
+      </div>
+    </div>
+  </section>
   <section class="grid">
     <div class="card"><div class="label">Epoch</div><div id="epoch" class="value">—</div></div>
     <div class="card"><div class="label">Mask mAP50</div><div id="map50" class="value">—</div></div>
@@ -177,6 +242,62 @@ function drawProjection(){const meters=+$('distanceSlider').value,d=meters*1000,
   const markerX=xFor(d),markerY=p.t+ch*(1-Math.min(1,ideal/maxY));x.strokeStyle='#66e3a4';x.setLineDash([4,4]);
   x.beginPath();x.moveTo(markerX,p.t);x.lineTo(markerX,p.t+ch);x.stroke();x.setLineDash([]);x.fillStyle='#66e3a4';x.beginPath();x.arc(markerX,markerY,5,0,Math.PI*2);x.fill();
   x.fillStyle='#90a5c2';[[10,'0.01'],[100,'0.1'],[1000,'1'],[10000,'10']].forEach(([z,label])=>x.fillText(label+' m',xFor(z)-8,h-8));drawSample()}
+let selectedUpload=null,uploadedImageId=null,measurementRequest=0,remeasureTimer=null,modelReady=false,localPreviewUrl=null,pointCorrectionAvailable=false,refineMode=false;
+function measureDistance(){return +$('uploadDistanceInput').value}
+function measureCellSize(){return +$('uploadCellInput').value}
+function validMeasureControls(){const d=measureDistance(),c=measureCellSize();return Number.isFinite(d)&&d>=.01&&d<=10&&Number.isFinite(c)&&c>=.1&&c<=1000}
+function formatLength(mm){if(mm>=1000)return (mm/1000).toFixed(3)+' m';if(mm>=10)return mm.toFixed(1)+' mm';return mm.toFixed(2)+' mm'}
+function formatArea(mm2){if(mm2>=1e6)return (mm2/1e6).toFixed(3)+' m²';return (mm2/100).toFixed(2)+' cm²'}
+function setMeasureStatus(message,state=''){$('measurementStatus').textContent=message;$('measurementStatus').className='measure-status '+state}
+function showLocalPreview(file){if(localPreviewUrl)URL.revokeObjectURL(localPreviewUrl);localPreviewUrl=URL.createObjectURL(file);
+  $('measurementImage').src=localPreviewUrl;$('measurementImage').hidden=false;$('stageEmpty').hidden=true}
+function renderMeasurement(result){uploadedImageId=result.image_id;$('measurementImage').src=result.annotated_url+'?v='+result.render_id;
+  $('measurementImage').hidden=false;$('stageEmpty').hidden=true;$('downloadMeasurement').href=result.annotated_url;
+  $('downloadMeasurement').download=result.filename.replace(/\.[^.]+$/,'')+'-measurement.jpg';$('downloadMeasurement').hidden=false;$('refineButton').disabled=!(uploadedImageId&&pointCorrectionAvailable);
+  const source=result.model_source==='trained-yolo'?'trained YOLO':result.model_source==='sam2-zero-shot-fallback'?'SAM2 zero-shot fallback':result.model_source==='sam2-point-prompt'||result.model_source==='sam2-point-selection'?'user-guided SAM2':result.model_source||'configured segmenter';
+  if(result.detected){$('measuredObject').textContent=result.class_name||'object';$('measuredConfidence').textContent=(result.confidence*100).toFixed(1)+'% model score · '+(result.quality_score*100).toFixed(1)+'% quality · '+source;
+    $('measuredWidth').textContent=formatLength(result.estimated_width_mm);$('measuredWidthAlt').textContent=(result.estimated_width_mm/10).toFixed(2)+' cm';
+    $('measuredHeight').textContent=formatLength(result.estimated_height_mm);$('measuredHeightAlt').textContent=(result.estimated_height_mm/10).toFixed(2)+' cm';
+    $('measuredArea').textContent=formatArea(result.visible_area_mm2);$('measuredAreaAlt').textContent=result.visible_area_mm2.toFixed(1)+' mm²';
+    $('measuredGrid').textContent=result.cell_width_px+'×'+result.cell_height_px+' px';$('measuredCells').textContent=result.cell_count.toLocaleString()+' cells · '+result.cell_size_mm.toFixed(1)+' mm physical side';
+    setMeasureStatus('Measured at '+result.distance_m.toFixed(2)+' m'+(result.inference_reused?' · existing mask reused':' · '+source+' inference complete'))
+  }else{$('measuredObject').textContent=result.quality_rejected?'Unreliable mask rejected':'No object detected';$('measuredConfidence').textContent=result.quality_rejected?'The outline failed the geometry-aware quality gate; no size was reported':'Try a clearer image or select a more prominent subject';
+    ['measuredWidth','measuredHeight','measuredArea','measuredGrid'].forEach(id=>$(id).textContent='—');
+    ['measuredWidthAlt','measuredHeightAlt','measuredAreaAlt','measuredCells'].forEach(id=>$(id).textContent='—');setMeasureStatus(result.quality_rejected?'Mask rejected: measurement withheld':'No main object was detected','failed')}
+  $('measurementDetail').textContent=result.filename+' · '+result.image_width+'×'+result.image_height+' px · mask '+(result.mask_fraction*100).toFixed(1)+'% of frame · '+result.method+(result.selection_reason?' · '+result.selection_reason:'');
+  const warnings=result.warnings||[];$('measurementWarnings').textContent=warnings.join(' • ');$('measurementWarnings').className='measurement-warning '+(warnings.length?'visible':'')}
+async function responseJson(response){let payload={};try{payload=await response.json()}catch(e){}if(!response.ok)throw Error(payload.error||'Request failed ('+response.status+')');return payload}
+async function analyzeSelected(){if(!selectedUpload||!modelReady||!validMeasureControls())return;const request=++measurementRequest;
+  $('analyzeButton').disabled=true;setMeasureStatus('Loading the trained model and identifying the main object…','busy');
+  try{const query=new URLSearchParams({distance_m:String(measureDistance()),cell_size_mm:String(measureCellSize())});
+    const response=await fetch('/api/measurement/upload?'+query,{method:'POST',headers:{'Content-Type':selectedUpload.type||'application/octet-stream','X-Filename':encodeURIComponent(selectedUpload.name)},body:selectedUpload});
+    const result=await responseJson(response);if(request!==measurementRequest)return;renderMeasurement(result)
+  }catch(e){if(request===measurementRequest)setMeasureStatus(e.message,'failed')}finally{if(request===measurementRequest)$('analyzeButton').disabled=!(selectedUpload&&modelReady)}}
+async function remeasureUpload(){if(!uploadedImageId||!validMeasureControls())return;const request=++measurementRequest;setMeasureStatus('Recalculating projection and distance-based squares…','busy');
+  try{const response=await fetch('/api/measurement/remeasure',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_id:uploadedImageId,distance_m:measureDistance(),cell_size_mm:measureCellSize()})});
+    const result=await responseJson(response);if(request===measurementRequest)renderMeasurement(result)
+  }catch(e){if(request===measurementRequest)setMeasureStatus(e.message,'failed')}}
+function scheduleRemeasure(){clearTimeout(remeasureTimer);if(uploadedImageId&&validMeasureControls())remeasureTimer=setTimeout(remeasureUpload,220)}
+function selectUpload(file){const allowed=['image/jpeg','image/png','image/webp'];if(!file)return;if(file.type&&!allowed.includes(file.type)){setMeasureStatus('Choose a JPEG, PNG, or WebP image.','failed');return}
+  selectedUpload=file;uploadedImageId=null;refineMode=false;$('measurementImage').classList.remove('selecting');$('refineButton').disabled=true;$('downloadMeasurement').hidden=true;$('analyzeButton').disabled=!modelReady;showLocalPreview(file);
+  setMeasureStatus(file.name+' selected · starting real-model inference…','busy');analyzeSelected()}
+function syncUploadDistance(source){if(source==='range')$('uploadDistanceInput').value=(+$('uploadDistanceRange').value).toFixed(2);else if(Number.isFinite(measureDistance()))$('uploadDistanceRange').value=String(Math.max(.01,Math.min(10,measureDistance())));
+  if(Number.isFinite(measureDistance()))$('uploadDistanceLabel').textContent=measureDistance().toFixed(2)+' m';scheduleRemeasure()}
+async function configureMeasurement(){try{const config=await responseJson(await fetch('/api/measurement/config',{cache:'no-store'}));modelReady=!!config.ready;
+  pointCorrectionAvailable=!!config.point_correction_available;setMeasureStatus(config.message,modelReady?'':'failed');$('analyzeButton').disabled=!(selectedUpload&&modelReady)}catch(e){modelReady=false;pointCorrectionAvailable=false;setMeasureStatus('Measurement service unavailable: '+e.message,'failed')}}
+function setRefineMode(enabled){refineMode=enabled&&!!uploadedImageId&&pointCorrectionAvailable;$('measurementImage').classList.toggle('selecting',refineMode);
+  $('refineButton').textContent=refineMode?'Now click the main object in the image':'Correct mask: click the main object';if(refineMode)setMeasureStatus('Click one point inside the main object.','busy')}
+async function refineAtEvent(event){if(!refineMode||!uploadedImageId)return;const image=$('measurementImage'),rect=image.getBoundingClientRect(),nw=image.naturalWidth,nh=image.naturalHeight;
+  if(!nw||!nh)return;const scale=Math.min(rect.width/nw,rect.height/nh),contentW=nw*scale,contentH=nh*scale,offsetX=(rect.width-contentW)/2,offsetY=(rect.height-contentH)/2;
+  const x=(event.clientX-rect.left-offsetX)/contentW,y=(event.clientY-rect.top-offsetY)/contentH;if(x<0||x>1||y<0||y>1){setMeasureStatus('Click inside the visible image, not the letterbox area.','failed');return}
+  const request=++measurementRequest;setRefineMode(false);$('refineButton').disabled=true;setMeasureStatus('SAM2 is tracing the object you clicked…','busy');
+  try{const response=await fetch('/api/measurement/refine',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_id:uploadedImageId,x_fraction:x,y_fraction:y,distance_m:measureDistance(),cell_size_mm:measureCellSize()})});
+    const result=await responseJson(response);if(request===measurementRequest)renderMeasurement(result)}catch(e){if(request===measurementRequest)setMeasureStatus(e.message,'failed')}finally{if(request===measurementRequest)$('refineButton').disabled=!(uploadedImageId&&pointCorrectionAvailable)}}
+const dropZone=$('dropZone');$('uploadInput').addEventListener('change',event=>selectUpload(event.target.files?.[0]));dropZone.addEventListener('dragover',event=>{event.preventDefault();dropZone.classList.add('dragging')});
+dropZone.addEventListener('dragleave',()=>dropZone.classList.remove('dragging'));dropZone.addEventListener('drop',event=>{event.preventDefault();dropZone.classList.remove('dragging');selectUpload(event.dataTransfer?.files?.[0])});
+$('analyzeButton').addEventListener('click',analyzeSelected);$('uploadDistanceRange').addEventListener('input',()=>syncUploadDistance('range'));
+$('uploadDistanceInput').addEventListener('input',()=>syncUploadDistance('number'));$('uploadCellInput').addEventListener('input',scheduleRemeasure);
+$('refineButton').addEventListener('click',()=>setRefineMode(!refineMode));$('measurementImage').addEventListener('click',refineAtEvent);
 async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'});if(!r.ok)throw Error('Status request failed');const d=await r.json(),v=d.latest||{};
   const s=$('status');s.className='status '+d.state;s.querySelector('span:last-child').textContent=d.state_label;
   $('epoch').innerHTML=`${d.current_epoch} <small>/ ${d.total_epochs}</small>`;$('map50').textContent=pct(v.mask_map50);
@@ -188,7 +309,7 @@ async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'
   renderRunImages(d.run_images||[],d.current_epoch);renderModelPreview(d.preview,d.best);loadDatasetSample(d.dataset_sample_count||0);
   $('error').textContent=''}catch(e){$('error').textContent='Dashboard update failed: '+e.message;$('status').className='status stale';
   $('status').querySelector('span:last-child').textContent='Disconnected'}}['distanceSlider','focalInput','cellInput'].forEach(id=>$(id).addEventListener('input',drawProjection));
-  refresh();drawProjection();setInterval(refresh,5000);addEventListener('resize',()=>{drawProjection();refresh()});
+  configureMeasurement();refresh();drawProjection();setInterval(refresh,5000);addEventListener('resize',()=>{drawProjection();refresh()});
 </script></body></html>"""
 
 
@@ -436,6 +557,7 @@ def make_handler(
     total_epochs: int,
     preview_directory: Path | None = None,
     dataset_directory: Path | None = None,
+    measurement_service: ImageMeasurementService | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     dataset_images = list_dataset_images(dataset_directory)
 
@@ -490,20 +612,175 @@ def make_handler(
                         "image/png" if image_path.suffix.lower() == ".png" else "image/jpeg"
                     )
                     self._send(image_path.read_bytes(), content_type)
+            elif path == "/api/measurement/config":
+                config = (
+                    measurement_service.describe()
+                    if measurement_service is not None
+                    else {"ready": False, "message": "Image measurement is not configured."}
+                )
+                self._send_json(config)
+            elif path.startswith("/measurement-image/"):
+                render_id = Path(path.removeprefix("/measurement-image/")).stem
+                render_payload = (
+                    measurement_service.render_image(render_id)
+                    if measurement_service is not None
+                    else None
+                )
+                if render_payload is None:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                else:
+                    self._send(render_payload, "image/jpeg")
             elif path == "/favicon.ico":
                 self.send_response(HTTPStatus.NO_CONTENT)
                 self.end_headers()
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
 
-        def _send(self, payload: bytes, content_type: str) -> None:
-            self.send_response(HTTPStatus.OK)
+        def do_POST(self) -> None:
+            if not self._same_origin():
+                self._send_json({"error": "Cross-origin requests are not allowed."}, 403)
+                return
+            if measurement_service is None:
+                self._send_json({"error": "Image measurement is not configured."}, 503)
+                return
+            parsed = urlparse(self.path)
+            try:
+                if parsed.path == "/api/measurement/upload":
+                    content_type = self.headers.get("Content-Type", "").split(";", 1)[0].lower()
+                    if content_type not in {
+                        "image/jpeg",
+                        "image/png",
+                        "image/webp",
+                        "application/octet-stream",
+                    }:
+                        raise ImageMeasurementError("Upload a JPEG, PNG, or WebP image.")
+                    payload = self._read_body(measurement_service.max_upload_bytes)
+                    query = parse_qs(parsed.query)
+                    distance_m = self._query_float(query, "distance_m")
+                    default_cell = float(measurement_service.describe()["default_cell_size_mm"])
+                    cell_size_mm = self._query_float(
+                        query,
+                        "cell_size_mm",
+                        default=default_cell,
+                    )
+                    filename = unquote(self.headers.get("X-Filename", "uploaded-image"))
+                    result = measurement_service.analyze(
+                        payload,
+                        filename,
+                        distance_m,
+                        cell_size_mm,
+                    )
+                    self._send_json(result)
+                elif parsed.path == "/api/measurement/remeasure":
+                    payload = self._read_body(16 * 1024)
+                    try:
+                        request = json.loads(payload)
+                        if not isinstance(request, dict):
+                            raise TypeError
+                        image_id = str(request["image_id"])
+                        distance_m = float(request["distance_m"])
+                        cell_size_mm = float(request["cell_size_mm"])
+                    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+                        raise ImageMeasurementError("Invalid distance update request.") from error
+                    result = measurement_service.remeasure(
+                        image_id,
+                        distance_m,
+                        cell_size_mm,
+                    )
+                    self._send_json(result)
+                elif parsed.path == "/api/measurement/refine":
+                    payload = self._read_body(16 * 1024)
+                    try:
+                        request = json.loads(payload)
+                        if not isinstance(request, dict):
+                            raise TypeError
+                        image_id = str(request["image_id"])
+                        x_fraction = float(request["x_fraction"])
+                        y_fraction = float(request["y_fraction"])
+                        distance_m = float(request["distance_m"])
+                        cell_size_mm = float(request["cell_size_mm"])
+                    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+                        raise ImageMeasurementError("Invalid mask-correction request.") from error
+                    result = measurement_service.refine(
+                        image_id,
+                        x_fraction,
+                        y_fraction,
+                        distance_m,
+                        cell_size_mm,
+                    )
+                    self._send_json(result)
+                else:
+                    self._send_json({"error": "Endpoint not found."}, 404)
+            except ImageMeasurementError as error:
+                self._send_json({"error": str(error)}, error.status_code)
+            except (FileNotFoundError, RuntimeError) as error:
+                self._send_json({"error": str(error)}, 503)
+            except Exception:
+                self._send_json({"error": "Image measurement failed unexpectedly."}, 500)
+
+        def _send(
+            self,
+            payload: bytes,
+            content_type: str,
+            status: int | HTTPStatus = HTTPStatus.OK,
+        ) -> None:
+            self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.end_headers()
             with contextlib.suppress(BrokenPipeError):
                 self.wfile.write(payload)
+
+        def _send_json(
+            self,
+            payload: dict[str, Any],
+            status: int | HTTPStatus = HTTPStatus.OK,
+        ) -> None:
+            self._send(
+                json.dumps(payload, allow_nan=False).encode(),
+                "application/json; charset=utf-8",
+                status,
+            )
+
+        def _read_body(self, maximum_bytes: int) -> bytes:
+            try:
+                content_length = int(self.headers.get("Content-Length", ""))
+            except ValueError as error:
+                raise ImageMeasurementError("A valid Content-Length header is required.") from error
+            if content_length <= 0:
+                raise ImageMeasurementError("The request body is empty.")
+            if content_length > maximum_bytes:
+                raise ImageMeasurementError("The request body is too large.", status_code=413)
+            payload = self.rfile.read(content_length)
+            if len(payload) != content_length:
+                raise ImageMeasurementError("The request body was incomplete.")
+            return payload
+
+        @staticmethod
+        def _query_float(
+            query: dict[str, list[str]],
+            name: str,
+            *,
+            default: float | None = None,
+        ) -> float:
+            values = query.get(name)
+            if not values:
+                if default is not None:
+                    return default
+                raise ImageMeasurementError(f"Missing {name} parameter.")
+            try:
+                return float(values[-1])
+            except ValueError as error:
+                raise ImageMeasurementError(f"Invalid {name} parameter.") from error
+
+        def _same_origin(self) -> bool:
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            return urlparse(origin).netloc == self.headers.get("Host")
 
         def _dataset_index(self, path: str, prefix: str) -> int | None:
             if not dataset_images:
@@ -532,13 +809,31 @@ def make_handler(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Serve a local live YOLO training dashboard")
-    parser.add_argument("--run-directory", type=Path, required=True)
-    parser.add_argument("--epochs", type=int, required=True)
+    parser = argparse.ArgumentParser(
+        description="Serve image measurement controls and the live YOLO training dashboard"
+    )
+    parser.add_argument(
+        "--run-directory",
+        type=Path,
+        default=Path("runs/segment/openimages-generic-v1-2"),
+    )
+    parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--preview-directory", type=Path, default=Path("data/outputs/image-smoke"))
+    parser.add_argument("--preview-directory", type=Path, default=Path("data/outputs/live-model"))
     parser.add_argument("--dataset-directory", type=Path, default=Path("data/openimages-generic"))
+    parser.add_argument("--model", type=Path, default=Path("models/yolo-seg.pt"))
+    parser.add_argument(
+        "--calibration",
+        type=Path,
+        default=Path("configs/calibration.example.yaml"),
+    )
+    parser.add_argument("--device", default="0")
+    parser.add_argument("--confidence", type=float, default=0.15)
+    parser.add_argument("--fallback-model", type=Path, default=Path("models/sam2.1_t.pt"))
+    parser.add_argument("--fallback-confidence", type=float, default=0.8)
+    parser.add_argument("--max-upload-mb", type=float, default=20.0)
+    parser.add_argument("--open-browser", action="store_true")
     return parser
 
 
@@ -546,6 +841,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.epochs <= 0:
         raise SystemExit("--epochs must be positive")
+    if not 0.0 <= args.confidence <= 1.0:
+        raise SystemExit("--confidence must be between zero and one")
+    if not 0.0 <= args.fallback_confidence <= 1.0:
+        raise SystemExit("--fallback-confidence must be between zero and one")
+    if args.max_upload_mb <= 0.0:
+        raise SystemExit("--max-upload-mb must be positive")
+    measurement_service = ImageMeasurementService(
+        model_path=args.model,
+        calibration_path=args.calibration,
+        device=args.device,
+        confidence_threshold=args.confidence,
+        fallback_model_path=args.fallback_model,
+        fallback_confidence_threshold=args.fallback_confidence,
+        max_upload_bytes=int(args.max_upload_mb * 1024 * 1024),
+    )
     server = ThreadingHTTPServer(
         (args.host, args.port),
         make_handler(
@@ -553,10 +863,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.epochs,
             args.preview_directory,
             args.dataset_directory,
+            measurement_service,
         ),
     )
-    print(f"Training dashboard: http://{args.host}:{args.port}")
+    print(f"Object measurement UI: http://{args.host}:{args.port}")
+    print(f"Model: {args.model.resolve()} ({args.device})")
     print(f"Watching: {args.run_directory.resolve()}")
+    if args.open_browser:
+        browser_host = "127.0.0.1" if args.host in {"0.0.0.0", "::"} else args.host
+        webbrowser.open(f"http://{browser_host}:{args.port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

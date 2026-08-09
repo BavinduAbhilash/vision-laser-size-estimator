@@ -74,6 +74,9 @@ class SegmentationResult:
     confidence: float
     class_id: int | None = None
     class_name: str | None = None
+    model_source: str = "unknown"
+    quality_score: float = 0.0
+    selection_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
