@@ -23,7 +23,7 @@ def test_dashboard_contains_interactive_upload_measurement_workspace() -> None:
     assert 'data-testid="measurement-distance-input"' in DASHBOARD_HTML
     assert "/api/measurement/upload" in DASHBOARD_HTML
     assert "/api/measurement/remeasure" in DASHBOARD_HTML
-    assert "QUALITY-GATED HYBRID" in DASHBOARD_HTML
+    assert "VALIDATED DUAL-PROPOSAL" in DASHBOARD_HTML
     assert "/api/measurement/refine" in DASHBOARD_HTML
     assert 'data-testid="approve-mask"' in DASHBOARD_HTML
     assert "/api/measurement/feedback" in DASHBOARD_HTML

@@ -3,9 +3,11 @@
 The repository includes three runtime checkpoints with distinct roles:
 
 - `yolo-seg.pt` is this project's custom one-class model trained on 10,000 Open Images photos.
-- `yoloe-26s-seg-pf.pt` is the upstream Ultralytics prompt-free YOLOE-26s checkpoint. It refines
-  weak custom-model masks only when its proposed mask contains at least 80% of the primary mask
-  and expands it by 1.15x to 20x. It is not trained by this project.
+- `yoloe-26s-seg-pf.pt` is the upstream Ultralytics prompt-free YOLOE-26s checkpoint. It competes
+  with the custom proposal on every image. A frozen validation-derived gate accepts either a
+  compatible expansion of a weak primary mask or a YOLOE candidate with at least +0.50 confidence,
+  no more than 0.10 lower geometry quality, and at most 3x the primary area. It is not trained by
+  this project.
 - `sam2.1_t.pt` is the upstream SAM2.1 tiny checkpoint used to sharpen an accepted automatic
   proposal from its bounding box and for user-guided click correction. Automatic refinement is
   accepted only at 50% or greater mask agreement and a 0.85x to 1.20x area ratio. It is not a

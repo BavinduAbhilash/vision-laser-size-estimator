@@ -119,6 +119,67 @@ def test_hybrid_skips_fallback_for_strong_primary_mask() -> None:
     assert fallback.segment_calls == 0
 
 
+def test_full_candidate_comparison_accepts_a_much_more_confident_fallback() -> None:
+    primary = FakeSegmenter(
+        result(
+            confidence=0.30,
+            quality=0.90,
+            source="trained-yolo",
+            rectangle=(10, 20, 50, 60),
+        )
+    )
+    fallback = FakeSegmenter(
+        result(
+            confidence=0.85,
+            quality=0.82,
+            source="yoloe-open-vocabulary-refinement",
+            rectangle=(45, 20, 85, 60),
+        )
+    )
+    segmenter = HybridSegmenter(primary, fallback, always_compare_fallback=True)
+    segmenter.load()
+
+    selected = segmenter.segment(np.zeros((100, 100, 3), dtype=np.uint8))
+
+    assert fallback.segment_calls == 1
+    assert selected.model_source == "yoloe-open-vocabulary-refinement"
+    assert selected.selection_reason is not None
+    assert "Full candidate comparison accepted" in selected.selection_reason
+
+
+def test_full_candidate_comparison_rejects_an_oversized_fallback() -> None:
+    primary = FakeSegmenter(
+        result(
+            confidence=0.20,
+            quality=0.90,
+            source="trained-yolo",
+            rectangle=(40, 40, 60, 60),
+        )
+    )
+    fallback = FakeSegmenter(
+        result(
+            confidence=0.90,
+            quality=0.85,
+            source="yoloe-open-vocabulary-refinement",
+            rectangle=(10, 10, 90, 90),
+        )
+    )
+    segmenter = HybridSegmenter(
+        primary,
+        fallback,
+        always_compare_fallback=True,
+        trigger_confidence=0.0,
+        trigger_quality=0.0,
+        minimum_mask_fraction=0.0,
+    )
+    segmenter.load()
+
+    selected = segmenter.segment(np.zeros((100, 100, 3), dtype=np.uint8))
+
+    assert fallback.segment_calls == 1
+    assert selected.model_source == "trained-yolo"
+
+
 def test_hybrid_keeps_primary_when_fallback_quality_is_worse() -> None:
     primary = FakeSegmenter(
         result(

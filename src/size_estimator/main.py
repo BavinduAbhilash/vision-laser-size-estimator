@@ -102,6 +102,14 @@ def create_segmenter(config: AppConfig) -> ObjectSegmenter:
             minimum_primary_containment=config.segmentation.minimum_primary_containment,
             minimum_expansion=config.segmentation.minimum_fallback_expansion,
             maximum_expansion=config.segmentation.maximum_fallback_expansion,
+            always_compare_fallback=config.segmentation.always_compare_fallback,
+            minimum_competing_confidence_advantage=(
+                config.segmentation.minimum_competing_confidence_advantage
+            ),
+            maximum_competing_quality_deficit=(
+                config.segmentation.maximum_competing_quality_deficit
+            ),
+            maximum_competing_area_ratio=config.segmentation.maximum_competing_area_ratio,
             minimum_refinement_agreement=(config.segmentation.minimum_box_refinement_agreement),
             minimum_refinement_area_ratio=(config.segmentation.minimum_box_refinement_area_ratio),
             maximum_refinement_area_ratio=(config.segmentation.maximum_box_refinement_area_ratio),

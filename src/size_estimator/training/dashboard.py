@@ -127,8 +127,8 @@ DASHBOARD_HTML = r"""<!doctype html>
   <section id="measurementWorkspace" class="panel measurement-workspace" data-testid="measurement-workspace">
     <div class="workspace-head"><div><div class="eyebrow">Interactive inference</div>
       <h2>Upload an image and measure its main object</h2>
-      <div class="sub">The trained model proposes the object, containment-gated YOLOE can expand a compatible fragment, and SAM2 sharpens an agreeing object box. Click correction remains available for ambiguity. Change distance afterward without rerunning inference.</div></div>
-      <span class="model-pill">QUALITY-GATED HYBRID</span></div>
+      <div class="sub">The trained model and open-world YOLOE both propose a main object. A frozen confidence-and-geometry gate selects between them, then SAM2 sharpens an agreeing object box. Click correction remains available for ambiguity. Change distance afterward without rerunning inference.</div></div>
+      <span class="model-pill">VALIDATED DUAL-PROPOSAL</span></div>
     <div class="measure-layout">
       <div><label id="dropZone" class="dropzone" for="uploadInput" data-testid="image-dropzone">
         <input id="uploadInput" class="file-input" type="file" accept="image/jpeg,image/png,image/webp" data-testid="image-upload">
@@ -871,6 +871,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--refinement-confidence", type=float, default=0.05)
     parser.add_argument("--minimum-primary-containment", type=float, default=0.8)
+    parser.add_argument("--no-full-candidate-comparison", action="store_true")
+    parser.add_argument("--minimum-competing-confidence-advantage", type=float, default=0.5)
+    parser.add_argument("--maximum-competing-quality-deficit", type=float, default=0.1)
+    parser.add_argument("--maximum-competing-area-ratio", type=float, default=3.0)
     parser.add_argument("--fallback-model", type=Path, default=Path("models/sam2.1_t.pt"))
     parser.add_argument("--fallback-confidence", type=float, default=0.8)
     parser.add_argument("--no-box-refinement", action="store_true")
@@ -895,6 +899,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("--refinement-confidence must be between zero and one")
     if not 0.0 <= args.minimum_primary_containment <= 1.0:
         raise SystemExit("--minimum-primary-containment must be between zero and one")
+    if not 0.0 <= args.minimum_competing_confidence_advantage <= 1.0:
+        raise SystemExit("--minimum-competing-confidence-advantage must be between zero and one")
+    if not 0.0 <= args.maximum_competing_quality_deficit <= 1.0:
+        raise SystemExit("--maximum-competing-quality-deficit must be between zero and one")
+    if args.maximum_competing_area_ratio <= 0.0:
+        raise SystemExit("--maximum-competing-area-ratio must be positive")
     if not 0.0 <= args.minimum_box_agreement <= 1.0:
         raise SystemExit("--minimum-box-agreement must be between zero and one")
     if (
@@ -912,6 +922,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         refinement_model_path=args.refinement_model,
         refinement_confidence_threshold=args.refinement_confidence,
         minimum_primary_containment=args.minimum_primary_containment,
+        always_compare_refinement=not args.no_full_candidate_comparison,
+        minimum_competing_confidence_advantage=(args.minimum_competing_confidence_advantage),
+        maximum_competing_quality_deficit=args.maximum_competing_quality_deficit,
+        maximum_competing_area_ratio=args.maximum_competing_area_ratio,
         fallback_model_path=args.fallback_model,
         fallback_confidence_threshold=args.fallback_confidence,
         box_refinement_enabled=not args.no_box_refinement,

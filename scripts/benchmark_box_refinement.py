@@ -70,6 +70,7 @@ def _choose_proposal(
     )
     selected = primary
     source = "trained-yolo"
+    containment_accepted = False
     if (
         needs_fallback
         and fallback is not None
@@ -86,6 +87,18 @@ def _choose_proposal(
             )
             if containment >= 0.8 and 1.15 <= expansion <= 20.0:
                 selected, source = fallback, "yoloe-refinement"
+                containment_accepted = True
+    if primary is not None and fallback is not None and not containment_accepted:
+        primary_mask = _resize_bool_mask(primary.mask, width, height)
+        fallback_mask = _resize_bool_mask(fallback.mask, width, height)
+        _, area_ratio = mask_containment_and_expansion(primary_mask, fallback_mask)
+        compelling_competitor = (
+            fallback.confidence - primary.confidence >= 0.5
+            and primary.quality_score - fallback.quality_score <= 0.1
+            and area_ratio <= 3.0
+        )
+        if compelling_competitor:
+            selected, source = fallback, "yoloe-confidence-competitor"
     if selected is None:
         return None, "rejected"
     return _resize_bool_mask(selected.mask, width, height), source
@@ -120,32 +133,49 @@ def _summary(values: list[float]) -> dict[str, float]:
     }
 
 
+def _gate_summary(
+    rows: list[dict[str, Any]],
+    *,
+    minimum_confidence: float,
+    minimum_agreement: float,
+    minimum_area_ratio: float,
+    maximum_area_ratio: float,
+) -> dict[str, Any]:
+    chosen: list[float] = []
+    refined = 0
+    for row in rows:
+        use_refinement = (
+            row["sam_available"]
+            and row["sam_confidence"] >= minimum_confidence
+            and row["proposal_sam_iou"] >= minimum_agreement
+            and minimum_area_ratio <= row["sam_area_ratio"] <= maximum_area_ratio
+        )
+        chosen.append(row["sam_iou"] if use_refinement else row["proposal_iou"])
+        refined += int(use_refinement)
+    return {
+        "minimum_sam_confidence": minimum_confidence,
+        "minimum_proposal_sam_iou": minimum_agreement,
+        "minimum_sam_area_ratio": minimum_area_ratio,
+        "maximum_sam_area_ratio": maximum_area_ratio,
+        "refined_images": refined,
+        **_summary(chosen),
+    }
+
+
 def _sweep(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     configs: list[dict[str, Any]] = []
     ratio_ranges = ((0.0, 100.0), (0.6, 1.6), (0.75, 1.35), (0.85, 1.2))
     for confidence in (0.0, 0.8, 0.9, 0.95, 0.97, 0.98, 0.99):
         for agreement in (0.0, 0.5, 0.7, 0.8, 0.9):
             for minimum_ratio, maximum_ratio in ratio_ranges:
-                chosen: list[float] = []
-                refined = 0
-                for row in rows:
-                    use_refinement = (
-                        row["sam_available"]
-                        and row["sam_confidence"] >= confidence
-                        and row["proposal_sam_iou"] >= agreement
-                        and minimum_ratio <= row["sam_area_ratio"] <= maximum_ratio
-                    )
-                    chosen.append(row["sam_iou"] if use_refinement else row["proposal_iou"])
-                    refined += int(use_refinement)
                 configs.append(
-                    {
-                        "minimum_sam_confidence": confidence,
-                        "minimum_proposal_sam_iou": agreement,
-                        "minimum_sam_area_ratio": minimum_ratio,
-                        "maximum_sam_area_ratio": maximum_ratio,
-                        "refined_images": refined,
-                        **_summary(chosen),
-                    }
+                    _gate_summary(
+                        rows,
+                        minimum_confidence=confidence,
+                        minimum_agreement=agreement,
+                        minimum_area_ratio=minimum_ratio,
+                        maximum_area_ratio=maximum_ratio,
+                    )
                 )
     return configs
 
@@ -208,6 +238,24 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
         fallback_masks, fallback_confidences = _prediction_arrays(fallback_result)
         primary = select_mask(primary_masks, primary_confidences, 0.15, "largest")
         fallback = select_mask(fallback_masks, fallback_confidences, 0.05, "salient")
+        primary_mask = (
+            _resize_bool_mask(primary.mask, width, height) if primary is not None else None
+        )
+        fallback_mask = (
+            _resize_bool_mask(fallback.mask, width, height) if fallback is not None else None
+        )
+        primary_iou = binary_iou(primary_mask, target) if primary_mask is not None else 0.0
+        fallback_iou = binary_iou(fallback_mask, target) if fallback_mask is not None else 0.0
+        if primary_mask is not None and fallback_mask is not None:
+            source_iou = binary_iou(primary_mask, fallback_mask)
+            source_containment, source_expansion = mask_containment_and_expansion(
+                primary_mask,
+                fallback_mask,
+            )
+        else:
+            source_iou = 0.0
+            source_containment = 0.0
+            source_expansion = 0.0
         proposal, source = _choose_proposal(primary, fallback, width, height)
         proposal_iou = binary_iou(proposal, target) if proposal is not None else 0.0
 
@@ -242,6 +290,17 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
         rows.append(
             {
                 "image": image_path.name,
+                "primary_iou": primary_iou,
+                "fallback_iou": fallback_iou,
+                "primary_confidence": primary.confidence if primary is not None else 0.0,
+                "primary_quality": primary.quality_score if primary is not None else 0.0,
+                "primary_area_fraction": primary.area_fraction if primary is not None else 0.0,
+                "fallback_confidence": fallback.confidence if fallback is not None else 0.0,
+                "fallback_quality": fallback.quality_score if fallback is not None else 0.0,
+                "fallback_area_fraction": fallback.area_fraction if fallback is not None else 0.0,
+                "source_iou": source_iou,
+                "source_containment": source_containment,
+                "source_expansion": source_expansion,
                 "proposal_source": source,
                 "proposal_iou": proposal_iou,
                 "sam_available": sam_mask is not None,
@@ -264,6 +323,17 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
         ),
     )
     oracle = [max(row["proposal_iou"], row["sam_iou"]) for row in rows]
+    source_oracle = [max(row["primary_iou"], row["fallback_iou"]) for row in rows]
+    all_candidate_oracle = [
+        max(row["primary_iou"], row["fallback_iou"], row["sam_iou"]) for row in rows
+    ]
+    deployed_gate = _gate_summary(
+        rows,
+        minimum_confidence=0.0,
+        minimum_agreement=0.5,
+        minimum_area_ratio=0.85,
+        maximum_area_ratio=1.2,
+    )
     return {
         "primary_model": str(args.model.resolve()),
         "refinement_model": str(args.refinement_model.resolve()),
@@ -274,10 +344,23 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
         "selection_seed": args.seed,
         "sam_image_size": args.sam_image_size,
         "box_padding_fraction": args.box_padding_fraction,
+        "proposal_selection": {
+            "primary_policy": "largest",
+            "fallback_policy": "salient",
+            "minimum_primary_containment": 0.8,
+            "minimum_fallback_expansion": 1.15,
+            "maximum_fallback_expansion": 20.0,
+            "minimum_competing_confidence_advantage": 0.5,
+            "maximum_competing_quality_deficit": 0.1,
+            "maximum_competing_area_ratio": 3.0,
+        },
         "elapsed_seconds": time.perf_counter() - started,
         "proposal_baseline": _summary([row["proposal_iou"] for row in rows]),
         "always_sam": _summary([row["sam_iou"] for row in rows]),
         "oracle": _summary(oracle),
+        "source_oracle": _summary(source_oracle),
+        "all_candidate_oracle": _summary(all_candidate_oracle),
+        "deployed_gate": deployed_gate,
         "best": best,
         "configs": configs,
         "images": rows,
@@ -292,6 +375,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Proposal baseline: {report['proposal_baseline']}")
     print(f"Always SAM2 box refinement: {report['always_sam']}")
     print(f"Oracle: {report['oracle']}")
+    print(f"Source oracle: {report['source_oracle']}")
+    print(f"All-candidate oracle: {report['all_candidate_oracle']}")
+    print(f"Deployed acceptance gate: {report['deployed_gate']}")
     print(f"Best acceptance gate: {report['best']}")
     print(f"Report: {args.output.resolve()}")
     return 0

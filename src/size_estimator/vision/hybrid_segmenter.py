@@ -24,6 +24,10 @@ class HybridSegmenter:
         minimum_primary_containment: float = 0.0,
         minimum_expansion: float = 1.15,
         maximum_expansion: float = 20.0,
+        always_compare_fallback: bool = False,
+        minimum_competing_confidence_advantage: float = 0.5,
+        maximum_competing_quality_deficit: float = 0.1,
+        maximum_competing_area_ratio: float = 3.0,
         minimum_refinement_agreement: float = 0.5,
         minimum_refinement_area_ratio: float = 0.85,
         maximum_refinement_area_ratio: float = 1.2,
@@ -32,6 +36,12 @@ class HybridSegmenter:
             raise ValueError("Minimum primary containment must be between zero and one")
         if minimum_expansion <= 0.0 or maximum_expansion < minimum_expansion:
             raise ValueError("Fallback expansion bounds are invalid")
+        if not 0.0 <= minimum_competing_confidence_advantage <= 1.0:
+            raise ValueError("Competing confidence advantage must be between zero and one")
+        if not 0.0 <= maximum_competing_quality_deficit <= 1.0:
+            raise ValueError("Competing quality deficit must be between zero and one")
+        if maximum_competing_area_ratio <= 0.0:
+            raise ValueError("Competing area ratio must be positive")
         if not 0.0 <= minimum_refinement_agreement <= 1.0:
             raise ValueError("Minimum refinement agreement must be between zero and one")
         if (
@@ -54,6 +64,10 @@ class HybridSegmenter:
         self._minimum_primary_containment = minimum_primary_containment
         self._minimum_expansion = minimum_expansion
         self._maximum_expansion = maximum_expansion
+        self._always_compare_fallback = always_compare_fallback
+        self._minimum_competing_confidence_advantage = minimum_competing_confidence_advantage
+        self._maximum_competing_quality_deficit = maximum_competing_quality_deficit
+        self._maximum_competing_area_ratio = maximum_competing_area_ratio
         self._minimum_refinement_agreement = minimum_refinement_agreement
         self._minimum_refinement_area_ratio = minimum_refinement_area_ratio
         self._maximum_refinement_area_ratio = maximum_refinement_area_ratio
@@ -69,39 +83,48 @@ class HybridSegmenter:
 
     def segment(self, frame: UInt8Image) -> SegmentationResult:
         primary = self._primary.segment(frame)
-        if not self._requires_fallback(primary):
+        needs_fallback = self._requires_fallback(primary)
+        if not needs_fallback and not self._always_compare_fallback:
             return self._finalize(primary, frame)
 
         self._release_cuda_cache()
         fallback = self._fallback.segment(frame)
         if not np.any(fallback.mask):
             return self._finalize(primary, frame)
-        if not np.any(primary.mask) or fallback.quality_score >= primary.quality_score:
+        if not np.any(primary.mask):
+            return self._finalize(
+                self._fallback_result(
+                    fallback,
+                    "Primary model returned no mask; fallback accepted.",
+                ),
+                frame,
+            )
+
+        containment_rejection: str | None = None
+        if needs_fallback and fallback.quality_score >= primary.quality_score:
             accepted, relationship = self._compatible_expansion(primary, fallback)
-            if not accepted:
+            if accepted:
                 return self._finalize(
-                    self._with_reason(
-                        primary,
-                        "Fallback rejected by containment gate "
-                        f"({relationship}); kept primary mask.",
+                    self._fallback_result(
+                        fallback,
+                        f"Primary quality gate triggered. Fallback accepted ({relationship}).",
                     ),
                     frame,
                 )
-            reason = (
-                fallback.selection_reason or "Fallback supplied a stronger complete-object mask."
-            )
-            selected = SegmentationResult(
-                mask=fallback.mask,
-                confidence=fallback.confidence,
-                class_id=fallback.class_id,
-                class_name=fallback.class_name,
-                model_source=fallback.model_source,
-                quality_score=fallback.quality_score,
-                selection_reason=(
-                    f"Primary quality gate triggered. Fallback accepted ({relationship}). {reason}"
+            containment_rejection = f"Fallback rejected by containment gate ({relationship})."
+
+        competing, relationship = self._is_compelling_competitor(primary, fallback)
+        if self._always_compare_fallback and competing:
+            return self._finalize(
+                self._fallback_result(
+                    fallback,
+                    "Full candidate comparison accepted a stronger open-world mask "
+                    f"({relationship}).",
                 ),
+                frame,
             )
-            return self._finalize(selected, frame)
+        if containment_rejection is not None:
+            primary = self._with_reason(primary, f"{containment_rejection} Kept primary mask.")
         return self._finalize(primary, frame)
 
     def segment_at_point(self, frame: UInt8Image, x: int, y: int) -> SegmentationResult:
@@ -143,6 +166,38 @@ class HybridSegmenter:
         )
         relationship = f"{containment:.1%} containment, {expansion:.2f}x expansion"
         return accepted, relationship
+
+    def _is_compelling_competitor(
+        self,
+        primary: SegmentationResult,
+        fallback: SegmentationResult,
+    ) -> tuple[bool, str]:
+        confidence_advantage = fallback.confidence - primary.confidence
+        quality_deficit = primary.quality_score - fallback.quality_score
+        _, area_ratio = mask_containment_and_expansion(primary.mask > 0, fallback.mask > 0)
+        accepted = (
+            confidence_advantage >= self._minimum_competing_confidence_advantage
+            and quality_deficit <= self._maximum_competing_quality_deficit
+            and area_ratio <= self._maximum_competing_area_ratio
+        )
+        relationship = (
+            f"{confidence_advantage:+.2f} confidence advantage, "
+            f"{quality_deficit:+.2f} quality deficit, {area_ratio:.2f}x area ratio"
+        )
+        return accepted, relationship
+
+    @staticmethod
+    def _fallback_result(fallback: SegmentationResult, prefix: str) -> SegmentationResult:
+        reason = fallback.selection_reason or "Fallback supplied a complete-object mask."
+        return SegmentationResult(
+            mask=fallback.mask,
+            confidence=fallback.confidence,
+            class_id=fallback.class_id,
+            class_name=fallback.class_name,
+            model_source=fallback.model_source,
+            quality_score=fallback.quality_score,
+            selection_reason=f"{prefix} {reason}",
+        )
 
     def _finalize(
         self,

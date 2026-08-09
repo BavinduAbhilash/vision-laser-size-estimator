@@ -39,6 +39,10 @@ class SegmentationConfig(BaseModel):
     minimum_primary_containment: float = Field(default=0.8, ge=0.0, le=1.0)
     minimum_fallback_expansion: float = Field(default=1.15, gt=0.0)
     maximum_fallback_expansion: float = Field(default=20.0, gt=0.0)
+    always_compare_fallback: bool = True
+    minimum_competing_confidence_advantage: float = Field(default=0.5, ge=0.0, le=1.0)
+    maximum_competing_quality_deficit: float = Field(default=0.1, ge=0.0, le=1.0)
+    maximum_competing_area_ratio: float = Field(default=3.0, gt=0.0)
     fallback_model_path: Path = Path("models/sam2.1_t.pt")
     fallback_confidence_threshold: float = Field(default=0.8, ge=0.0, le=1.0)
     box_refinement_enabled: bool = True

@@ -39,11 +39,10 @@ flowchart LR
     SimLaser -. socket serial protocol .-> Laser
     Sync --> Undistort[Calibration and undistortion]
     Undistort --> Trained[Trained YOLO]
-    Trained --> Quality{Mask quality gate}
-    Quality -->|strong| Proposal[Object proposal]
-    Quality -->|weak or missing| YOLOE[Prompt-free YOLOE]
-    YOLOE --> Containment{Containment gate}
-    Containment --> Proposal
+    Undistort --> YOLOE[Prompt-free YOLOE]
+    Trained --> CandidateGate{Frozen candidate-selection gate}
+    YOLOE --> CandidateGate
+    CandidateGate --> Proposal[Object proposal]
     Proposal --> SAMBox[SAM2 box refinement]
     SAMBox --> Agreement{Agreement and area gate}
     Agreement --> Segmenter[Selected object mask]
@@ -239,6 +238,10 @@ segmentation:
   minimum_primary_containment: 0.8
   minimum_fallback_expansion: 1.15
   maximum_fallback_expansion: 20.0
+  always_compare_fallback: true
+  minimum_competing_confidence_advantage: 0.5
+  maximum_competing_quality_deficit: 0.1
+  maximum_competing_area_ratio: 3.0
   fallback_model_path: models/sam2.1_t.pt
   fallback_confidence_threshold: 0.8
   box_refinement_enabled: true
@@ -248,13 +251,15 @@ segmentation:
   device: "0"
 ```
 
-The trained YOLO model runs first using the benchmark-selected largest-mask policy. Missing,
-low-confidence, tiny, or geometrically implausible masks trigger prompt-free YOLOE. A saliency
-score penalizes tiny fragments and full-frame wall/floor masks. The YOLOE result replaces the
-primary only when it contains at least 80% of the primary mask and is 1.15x to 20x larger; this
-prevents an unrelated open-vocabulary detection from taking over. SAM2 then receives the selected
-proposal's bounding box and sharpens its boundary. That result is accepted only when mask agreement
-is at least 50% and its area is 0.85x to 1.20x the proposal. SAM2 also provides the user-guided
+The trained YOLO and prompt-free YOLOE models both run for every image. YOLO uses the
+benchmark-selected largest-mask policy; YOLOE uses a saliency score that penalizes tiny fragments
+and full-frame wall/floor masks. A frozen selection gate keeps the original containment rule for a
+weak primary mask and can also accept a competing YOLOE mask when its confidence advantage is at
+least 0.50, its geometry quality is no more than 0.10 lower, and its area is at most 3x the custom
+proposal. Those thresholds improved validation and two independently seeded test samples without
+using either test sample for tuning. SAM2 then receives the selected proposal's bounding box and
+sharpens its boundary. That result is accepted only when mask agreement is at least 50% and its
+area is 0.85x to 1.20x the proposal. SAM2 also provides the user-guided
 **Correct mask** click. A tentative low-quality outline remains visible in both upload and camera
 workflows, but physical size is withheld below `mask.minimum_measurement_quality`. Model provenance
 is shown in the UI, so upstream refinement is never
@@ -371,9 +376,9 @@ Use `--device cpu` on a computer without a compatible NVIDIA GPU. The dashboard 
 and port 8765; every setting can be overridden with `--help`.
 
 At the top of the UI, drop or select any decodable JPEG, PNG, or WebP image, including an image
-exported by WhatsApp. The custom model identifies the main mask and a containment-gated YOLOE
-stage can expand a weak fragment into a compatible complete-object mask. SAM2 sharpens the accepted
-proposal from its bounding box when the two masks agree. If the intended object is ambiguous,
+exported by WhatsApp. The custom model and YOLOE provide competing main-object proposals, and the
+frozen confidence-and-geometry gate selects between them. SAM2 sharpens the accepted proposal from
+its bounding box when the two masks agree. If the intended object is ambiguous,
 choose **Correct mask** and click inside it; the click selects the strongest complete SAM2
 candidate containing that point. Enter or slide the separate external distance from 0.01 to 10.00
 m and change the physical square side if needed. The annotated image, model source,
@@ -432,16 +437,17 @@ IoU >= 0.50, and a 94.0% detection rate. Automatic SAM2 was separately evaluated
 1024 px; its best balanced policy reached 0.2705 mean IoU, 29.0% at IoU >= 0.50, and 100% detection.
 On the same seeded 100-image sample, YOLO alone reached 0.5214 mean IoU / 57.0% IoU >= 0.50,
 while automatic SAM2 fallback reached 0.4764 / 51.0% and was therefore not adopted as a general
-automatic replacement. Prompt-free YOLOE-26s alone reached 0.4344 / 47.0%, but the
-containment-gated custom-YOLO-to-YOLOE cascade improved the same joint sample to 0.5303 mean IoU,
-58.0% IoU >= 0.50, and selected YOLOE on only 7 of 100 images. The best equal-scoring conservative
-configuration uses 0.25 confidence and geometry triggers, 80% minimum primary containment, and a
-1.15x to 20x expansion range. Bounding-box-prompted SAM2 was then tuned on that validation sample.
-The frozen 50% agreement and 0.85x–1.20x area gate improved validation mean IoU from 0.5303 to
-0.5396 without changing its 58% IoU50 rate. On a separately sampled 100-image untouched test split,
-the same frozen gate improved mean IoU from 0.4562 to 0.4717 while retaining its 50% IoU50 rate.
-An independently seeded second 100-image test sample improved from 0.5196 to 0.5395 mean IoU,
-with IoU50 increasing from 58% to 59%.
+automatic replacement. Prompt-free YOLOE-26s alone reached 0.4344 / 47.0%, but it corrected a
+complementary subset of custom-model failures. A validation-only sweep therefore added the frozen
+dual-proposal rule described above. Before SAM2, it improved the 100-image validation sample from
+0.5303 mean IoU / 58% IoU50 to 0.5574 / 62%. It also improved untouched test seed 2026 from
+0.4562 / 50% to 0.4725 / 53%, and independent test seed 2027 from 0.5196 / 58% to 0.5418 / 60%.
+
+The unchanged deployed SAM2 gate requires at least 50% proposal agreement and a 0.85x–1.20x area
+ratio. The complete pipeline reaches 0.5662 mean IoU / 62% IoU50 on validation, 0.4901 / 52% on
+untouched test seed 2026, and 0.5638 / 62% on untouched test seed 2027. Each report records the
+deployed gate separately from its diagnostic per-dataset best sweep, plus the source-selection
+oracle, so measured behavior cannot be confused with an unattainable ground-truth choice.
 The complete reproducible reports, including seed and sampled image IDs, are stored in
 `models/yolo-seg.benchmark.json`, `models/yolo-seg.benchmark-100.json`,
 `models/sam2.1-t.benchmark.json`, `models/hybrid-seg.benchmark.json`,
@@ -457,6 +463,7 @@ py -m uv run python scripts/benchmark_segmentation.py --model models/yolo-seg.pt
 py -m uv run python scripts/benchmark_hybrid.py --model models/yolo-seg.pt --fallback-model models/yoloe-26s-seg-pf.pt --sample-size 100 --fallback-image-size 640 --fallback-confidence 0.05 --minimum-containments 0.5 0.7 0.8 0.9 --device 0 --output models/yolo-yoloe26s-containment.benchmark.json
 py -m uv run python scripts/benchmark_box_refinement.py --split val --sample-size 100 --device 0 --output models/sam2-box-refinement-val100.benchmark.json
 py -m uv run python scripts/benchmark_box_refinement.py --split test --sample-size 100 --device 0 --output models/sam2-box-refinement-test100.benchmark.json
+py -m uv run python scripts/benchmark_box_refinement.py --split test --sample-size 100 --seed 2027 --device 0 --output models/sam2-box-refinement-test100-seed2027.benchmark.json
 ```
 
 These are mask-IoU results, not background-dominated pixel accuracy. They do **not** establish 99%
@@ -468,7 +475,7 @@ is also not the same thing as measured accuracy.
 #### Measure one image with an injected distance
 
 Until the physical laser is connected, inject its reading explicitly. The hybrid segmenter applies
-the same quality-gated model selection as the UI, and the projection layer covers the mask with a
+the same frozen dual-proposal selection as the UI, and the projection layer covers the mask with a
 regular physical grid whose pixel cells become smaller as distance increases:
 
 ```powershell

@@ -70,6 +70,10 @@ class ImageMeasurementService:
         refinement_model_path: Path = Path("models/yoloe-26s-seg-pf.pt"),
         refinement_confidence_threshold: float = 0.05,
         minimum_primary_containment: float = 0.8,
+        always_compare_refinement: bool = True,
+        minimum_competing_confidence_advantage: float = 0.5,
+        maximum_competing_quality_deficit: float = 0.1,
+        maximum_competing_area_ratio: float = 3.0,
         fallback_model_path: Path = Path("models/sam2.1_t.pt"),
         fallback_confidence_threshold: float = 0.8,
         box_refinement_enabled: bool = True,
@@ -94,6 +98,12 @@ class ImageMeasurementService:
             raise ValueError("refinement_confidence_threshold must be between zero and one")
         if not 0.0 <= minimum_primary_containment <= 1.0:
             raise ValueError("minimum_primary_containment must be between zero and one")
+        if not 0.0 <= minimum_competing_confidence_advantage <= 1.0:
+            raise ValueError("minimum_competing_confidence_advantage must be between zero and one")
+        if not 0.0 <= maximum_competing_quality_deficit <= 1.0:
+            raise ValueError("maximum_competing_quality_deficit must be between zero and one")
+        if maximum_competing_area_ratio <= 0.0:
+            raise ValueError("maximum_competing_area_ratio must be positive")
         if not 0.0 <= minimum_box_refinement_agreement <= 1.0:
             raise ValueError("minimum_box_refinement_agreement must be between zero and one")
         if (
@@ -112,6 +122,10 @@ class ImageMeasurementService:
         self.refinement_model_path = refinement_model_path
         self.refinement_confidence_threshold = refinement_confidence_threshold
         self.minimum_primary_containment = minimum_primary_containment
+        self.always_compare_refinement = always_compare_refinement
+        self.minimum_competing_confidence_advantage = minimum_competing_confidence_advantage
+        self.maximum_competing_quality_deficit = maximum_competing_quality_deficit
+        self.maximum_competing_area_ratio = maximum_competing_area_ratio
         self.fallback_model_path = fallback_model_path
         self.fallback_confidence_threshold = fallback_confidence_threshold
         self.box_refinement_enabled = box_refinement_enabled
@@ -157,6 +171,10 @@ class ImageMeasurementService:
                     automatic_refiner=(point_corrector if box_refinement_enabled else None),
                     minimum_accepted_quality=0.0,
                     minimum_primary_containment=minimum_primary_containment,
+                    always_compare_fallback=always_compare_refinement,
+                    minimum_competing_confidence_advantage=(minimum_competing_confidence_advantage),
+                    maximum_competing_quality_deficit=maximum_competing_quality_deficit,
+                    maximum_competing_area_ratio=maximum_competing_area_ratio,
                     minimum_refinement_agreement=minimum_box_refinement_agreement,
                     minimum_refinement_area_ratio=minimum_box_refinement_area_ratio,
                     maximum_refinement_area_ratio=maximum_box_refinement_area_ratio,
@@ -198,6 +216,10 @@ class ImageMeasurementService:
             "refinement_model": str(self.refinement_model_path),
             "refinement_available": self.refinement_model_path.is_file(),
             "minimum_primary_containment": self.minimum_primary_containment,
+            "always_compare_refinement": self.always_compare_refinement,
+            "minimum_competing_confidence_advantage": (self.minimum_competing_confidence_advantage),
+            "maximum_competing_quality_deficit": self.maximum_competing_quality_deficit,
+            "maximum_competing_area_ratio": self.maximum_competing_area_ratio,
             "fallback_model": str(self.fallback_model_path),
             "fallback_available": self.fallback_model_path.is_file(),
             "box_refinement_enabled": self.box_refinement_enabled,
@@ -228,12 +250,12 @@ class ImageMeasurementService:
             "message": (
                 (
                     (
-                        "Trained YOLO is ready with containment-gated YOLOE, automatic SAM2 "
-                        "box refinement, and separate SAM2 click correction."
+                        "Trained YOLO and YOLOE dual-proposal comparison are ready with "
+                        "automatic SAM2 box refinement and separate SAM2 click correction."
                         if box_refinement_available
                         else (
-                            "Trained YOLO is ready with containment-gated YOLOE and separate "
-                            "SAM2 click correction."
+                            "Trained YOLO and YOLOE dual-proposal comparison are ready with "
+                            "separate SAM2 click correction."
                         )
                     )
                     if self.refinement_model_path.is_file() and self.fallback_model_path.is_file()

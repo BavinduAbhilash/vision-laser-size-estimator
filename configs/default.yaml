@@ -24,6 +24,10 @@ segmentation:
   minimum_primary_containment: 0.8
   minimum_fallback_expansion: 1.15
   maximum_fallback_expansion: 20.0
+  always_compare_fallback: true
+  minimum_competing_confidence_advantage: 0.5
+  maximum_competing_quality_deficit: 0.1
+  maximum_competing_area_ratio: 3.0
   fallback_model_path: models/sam2.1_t.pt
   fallback_confidence_threshold: 0.8
   box_refinement_enabled: true
