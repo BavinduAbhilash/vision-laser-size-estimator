@@ -42,6 +42,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--sam-image-size", type=int, default=1024)
     parser.add_argument(
+        "--skip-sam",
+        action="store_true",
+        help="Extract proposal-source features without running SAM2 refinement",
+    )
+    parser.add_argument(
         "--box-padding-fraction",
         type=float,
         default=0.0,
@@ -121,6 +126,36 @@ def _mask_bbox(mask: np.ndarray, padding_fraction: float) -> list[float] | None:
         float(min(width - 1, x_max + padding_x)),
         float(min(height - 1, y_max + padding_y)),
     ]
+
+
+def _geometry_features(mask: np.ndarray | None) -> dict[str, float]:
+    if mask is None or not np.any(mask):
+        return {
+            "center_x": 0.5,
+            "center_y": 0.5,
+            "center_distance": 1.0,
+            "bbox_area_fraction": 0.0,
+            "bbox_fill_fraction": 0.0,
+            "edge_coverage": 0.0,
+        }
+    height, width = mask.shape
+    rows, columns = np.nonzero(mask)
+    center_x = float(columns.mean() / max(1, width - 1))
+    center_y = float(rows.mean() / max(1, height - 1))
+    center_distance = min(1.0, float(np.hypot(center_x - 0.5, center_y - 0.5) / np.sqrt(0.5)))
+    bbox_pixels = int((columns.max() - columns.min() + 1) * (rows.max() - rows.min() + 1))
+    mask_pixels = int(rows.size)
+    edge_coverage = float(
+        (mask[0, :].mean() + mask[-1, :].mean() + mask[:, 0].mean() + mask[:, -1].mean()) / 4.0
+    )
+    return {
+        "center_x": center_x,
+        "center_y": center_y,
+        "center_distance": center_distance,
+        "bbox_area_fraction": bbox_pixels / mask.size,
+        "bbox_fill_fraction": mask_pixels / bbox_pixels,
+        "edge_coverage": edge_coverage,
+    }
 
 
 def _summary(values: list[float]) -> dict[str, float]:
@@ -204,7 +239,7 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
         raise RuntimeError("Install the YOLO dependencies before benchmarking") from error
     primary_model = YOLO(str(args.model))
     refinement_model = YOLO(str(args.refinement_model))
-    sam_model = SAM(str(args.sam_model))
+    sam_model = None if args.skip_sam else SAM(str(args.sam_model))
     rows: list[dict[str, Any]] = []
     started = time.perf_counter()
 
@@ -252,17 +287,24 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
                 primary_mask,
                 fallback_mask,
             )
+            fallback_containment, _ = mask_containment_and_expansion(
+                fallback_mask,
+                primary_mask,
+            )
         else:
             source_iou = 0.0
             source_containment = 0.0
+            fallback_containment = 0.0
             source_expansion = 0.0
+        primary_geometry = _geometry_features(primary_mask)
+        fallback_geometry = _geometry_features(fallback_mask)
         proposal, source = _choose_proposal(primary, fallback, width, height)
         proposal_iou = binary_iou(proposal, target) if proposal is not None else 0.0
 
         sam_mask: np.ndarray | None = None
         sam_confidence = 0.0
         bbox = _mask_bbox(proposal, args.box_padding_fraction) if proposal is not None else None
-        if bbox is not None:
+        if bbox is not None and sam_model is not None:
             sam_result = sam_model.predict(
                 source=frame,
                 bboxes=[bbox],
@@ -300,7 +342,10 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
                 "fallback_area_fraction": fallback.area_fraction if fallback is not None else 0.0,
                 "source_iou": source_iou,
                 "source_containment": source_containment,
+                "fallback_containment": fallback_containment,
                 "source_expansion": source_expansion,
+                **{f"primary_{key}": value for key, value in primary_geometry.items()},
+                **{f"fallback_{key}": value for key, value in fallback_geometry.items()},
                 "proposal_source": source,
                 "proposal_iou": proposal_iou,
                 "sam_available": sam_mask is not None,
@@ -337,7 +382,8 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "primary_model": str(args.model.resolve()),
         "refinement_model": str(args.refinement_model.resolve()),
-        "sam_model": str(args.sam_model.resolve()),
+        "sam_model": None if args.skip_sam else str(args.sam_model.resolve()),
+        "sam_skipped": args.skip_sam,
         "dataset": str(args.dataset.resolve()),
         "split": args.split,
         "sample_size": args.sample_size,

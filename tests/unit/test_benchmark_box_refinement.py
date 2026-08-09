@@ -12,6 +12,10 @@ from size_estimator.vision.mask_selection import SelectedMask
 _SCRIPT = runpy.run_path(str(Path(__file__).parents[2] / "scripts" / "benchmark_box_refinement.py"))
 _mask_bbox = cast(Callable[[np.ndarray, float], list[float] | None], _SCRIPT["_mask_bbox"])
 _gate_summary = cast(Callable[..., dict[str, Any]], _SCRIPT["_gate_summary"])
+_geometry_features = cast(
+    Callable[[np.ndarray | None], dict[str, float]],
+    _SCRIPT["_geometry_features"],
+)
 _choose_proposal = cast(
     Callable[[SelectedMask | None, SelectedMask | None, int, int], tuple[np.ndarray | None, str]],
     _SCRIPT["_choose_proposal"],
@@ -47,6 +51,20 @@ def test_mask_bbox_applies_fractional_padding_and_clamps_to_frame() -> None:
 
 def test_mask_bbox_returns_none_for_empty_mask() -> None:
     assert _mask_bbox(np.zeros((20, 30), dtype=bool), 0.05) is None
+
+
+def test_geometry_features_describe_centered_compact_masks() -> None:
+    mask = np.zeros((100, 100), dtype=bool)
+    mask[25:75, 25:75] = True
+
+    features = _geometry_features(mask)
+
+    assert features["center_x"] == 0.5
+    assert features["center_y"] == 0.5
+    assert features["center_distance"] == 0.0
+    assert features["bbox_area_fraction"] == 0.25
+    assert features["bbox_fill_fraction"] == 1.0
+    assert features["edge_coverage"] == 0.0
 
 
 def test_high_confidence_competitor_can_replace_a_wrong_but_strong_primary() -> None:
