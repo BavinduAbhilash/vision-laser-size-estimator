@@ -32,6 +32,7 @@ def test_complete_mock_pipeline_execution() -> None:
         serial_config=SerialConfig(),
         mask_config=MaskConfig(),
         quadtree_config=QuadtreeConfig(
+            mode="quadtree",
             target_cell_size_mm=8.0,
             min_pixel_cell_size=2,
             max_pixel_cell_size=64,

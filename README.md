@@ -220,6 +220,120 @@ after installing a CUDA-compatible PyTorch stack. The application does not downl
 automatically and reports a direct error when the configured file or optional package is
 missing.
 
+### Train a distance-balanced object mask
+
+Train the model to segment the object boundary, not to predict the measurement squares. An
+externally supplied distance (which a separate laser component can provide later) and calibrated
+focal lengths generate those cells deterministically after segmentation:
+
+```text
+cell_width_px  = target_cell_size_mm * fx / distance_mm
+cell_height_px = target_cell_size_mm * fy / distance_mm
+```
+
+Consequently, a farther object receives smaller cells in image pixels while every cell still
+represents approximately the configured physical size. Width, height, and area continue to
+come from the full-resolution mask; the cells are an auditable adaptive overlay.
+
+Create polygon masks using the layout in `data/segmentation/README.md`. Capture the real camera,
+lens, lighting, backgrounds, object poses, and the complete operating distance range. Use at
+least five distance bands, with more bands where the object's projected boundary becomes only
+a few pixels wide. Keep whole recording sessions in one split so adjacent frames cannot leak
+from training into validation or test data.
+
+Record the synchronized laser reading for every image in `metadata.csv`. A useful dataset also
+includes empty background frames and hard distractors, using an empty label file for a true
+negative. Polygon edges must follow the visible boundary closely because a one-pixel mask error
+becomes a larger physical error as distance increases.
+
+Install the optional backend, place a local pretrained segmentation checkpoint at
+`models/base-seg.pt`, and train:
+
+```powershell
+py -m uv sync --extra yolo
+py -m uv run python scripts/train_segmentation.py --device 0
+```
+
+The script validates label geometry and paired distance records, reports each split's distance
+range, trains at 960 pixels by default,
+and copies the best checkpoint to `models/yolo-seg.pt`. For CPU-only training, use
+`--device cpu`; use `--help` to change epochs, batch size, image size, and output paths. After
+training, set `segmentation.backend: yolo` and test a known flat reference object at held-out
+near, middle, and far distances. Segmentation metrics alone are insufficient: accept the model
+only when end-to-end width, height, and area errors meet the application's requirements.
+
+#### Public generic-object bootstrap dataset
+
+The project can build a reproducible, scale-balanced dataset from the official Open Images V7
+validation masks. The converter merges the source categories into one `object` class, preserves
+polygon boundaries, uses deterministic train/validation/test splits, and records its source
+metadata. The downloaded images and generated labels stay ignored by Git.
+
+```powershell
+py -m uv run python scripts/prepare_openimages_dataset.py --max-images 10000 --workers 12
+```
+
+Open Images is useful for generic-object segmentation, but it has no laser distance paired with
+each photograph. Use it to bootstrap the mask model, then fine-tune and measure final accuracy on
+images captured with the real camera and synchronized distance readings. Review the individual
+image licenses before redistributing a dataset; see the official
+[Open Images V7 download page](https://storage.googleapis.com/openimages/web/download_v7.html).
+
+On Windows, the lock file selects CUDA 13.2 PyTorch wheels for the optional YOLO dependencies.
+Verify the environment before starting a long run:
+
+```powershell
+py -m uv sync --extra yolo
+py -m uv run python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+```
+
+Train the public bootstrap set on the first GPU. `--workers 0` avoids Windows multiprocessing
+loader stalls, while batch 24 fits a 6 GB RTX 4050 at 640 pixels in the tested environment:
+
+```powershell
+py -m uv run python scripts/train_segmentation.py --data data/openimages-generic/dataset.yaml --base-model models/base-seg.pt --output models/yolo-seg.pt --epochs 30 --image-size 640 --batch 24 --device 0 --workers 0 --patience 8 --project runs/segment --name openimages-generic-v1 --skip-distance-audit
+```
+
+Resume an interrupted run with its full optimizer, scheduler, scaler, and EMA state:
+
+```powershell
+py -m uv run python scripts/train_segmentation.py --data data/openimages-generic/dataset.yaml --resume runs/segment/openimages-generic-v1/weights/last.pt --output models/yolo-seg.pt --epochs 30 --image-size 640 --batch 24 --device 0 --workers 0 --patience 8 --project runs/segment --name openimages-generic-v1 --skip-distance-audit
+```
+
+Watch a run in the local live dashboard:
+
+```powershell
+py -m uv run python scripts/training_dashboard.py --run-directory runs/segment/openimages-generic-v1 --epochs 30
+```
+
+Open <http://127.0.0.1:8765>. It refreshes every five seconds and displays validation mask
+metrics, the best epoch, training ETA, and NVIDIA utilization, VRAM, and temperature. It also
+shows rotating annotated training images, trainer diagnostics, a clearly labeled real-model
+prediction, and an interactive scientific projection graph.
+The external-distance control spans 0.01–10.00 m. Change it, the focal length, and physical cell
+side to inspect the inverse
+`cell_px = focal_px * cell_mm / distance_mm` relationship and the renderer's 3–96 pixel clamps.
+
+The reference 30-epoch RTX 4050 run used 8,006 training, 1,026 validation, and 968 held-out test
+images. Its official best checkpoint was epoch 29. Validation mask precision/recall were
+57.46%/43.73%, mask mAP50 was 46.98%, and mask mAP50–95 was 34.25%. On the untouched test split,
+the same checkpoint achieved 55.44%/41.82% precision/recall, 43.85% mask mAP50, and 30.32% mask
+mAP50–95. Exact held-out metrics are written to `models/yolo-seg.metrics.json`.
+
+#### Measure one image with an injected distance
+
+Until the physical laser is connected, inject its reading explicitly. The segmenter selects the
+largest detected mask as the main object, and the projection layer covers that mask with a regular
+physical grid whose pixel cells become smaller as distance increases:
+
+```powershell
+py -m uv run python scripts/measure_image.py path/to/photo.jpg --distance-m 0.75 --model models/yolo-seg.pt --device 0
+```
+
+The command writes both an annotated image and measurement JSON under `data/outputs/images`.
+Physical dimensions are trustworthy only when the picture was captured by the camera described by
+the selected calibration file at the calibrated resolution/aspect ratio.
+
 ## Hardware mode
 
 Create a hardware-specific YAML file with a real calibration path, camera source, serial port,

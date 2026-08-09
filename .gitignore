@@ -12,5 +12,13 @@ data/samples/*
 !data/samples/.gitkeep
 data/outputs/*
 !data/outputs/.gitkeep
+data/segmentation/images/
+data/segmentation/labels/
+data/segmentation/metadata.csv
+data/downloads/
+data/openimages-generic/
+data/openimages-smoke/
+runs/
+yolo*.pt
 models/*
 !models/README.md

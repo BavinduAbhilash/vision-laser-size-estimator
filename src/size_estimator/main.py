@@ -138,7 +138,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     result = run_once(config)
     measurement = result.measurement
     print(f"Valid: {measurement.is_valid}")
-    print(f"Distance: {measurement.distance_mm:.2f} mm")
+    print(f"Distance: {measurement.distance_mm / 1000.0:.3f} m")
     print(f"Width: {measurement.estimated_width_mm:.2f} mm")
     print(f"Height: {measurement.estimated_height_mm:.2f} mm")
     print(f"Visible mask area: {measurement.visible_area_mm2:.2f} mm^2")

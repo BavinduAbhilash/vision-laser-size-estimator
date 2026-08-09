@@ -20,11 +20,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-yolo = ["ultralytics>=8.3,<9"]
+yolo = [
+  "torch>=2.13,<2.14",
+  "torchvision>=0.28,<0.29",
+  "ultralytics>=8.3,<9",
+]
 
 [dependency-groups]
 dev = [
   "mypy>=1.14,<2",
+  "pip>=25,<27",
   "pytest>=8.3,<9",
   "ruff>=0.9,<1",
   "types-pyserial>=3.5.0.20240826",
@@ -39,6 +44,15 @@ packages = ["src/size_estimator"]
 
 [tool.uv]
 default-groups = ["dev"]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu132", marker = "sys_platform == 'win32'" }]
+torchvision = [{ index = "pytorch-cu132", marker = "sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

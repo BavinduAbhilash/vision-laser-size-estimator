@@ -38,8 +38,8 @@ class SerialConfig(BaseModel):
     port: str | None = None
     baud_rate: int = Field(default=115200, gt=0)
     timeout_seconds: float = Field(default=1.0, gt=0.0)
-    min_distance_mm: float = Field(default=50.0, gt=0.0)
-    max_distance_mm: float = Field(default=5000.0, gt=0.0)
+    min_distance_mm: float = Field(default=10.0, gt=0.0)
+    max_distance_mm: float = Field(default=10000.0, gt=0.0)
     median_window: int = Field(default=5, gt=0)
     stale_after_seconds: float = Field(default=2.0, gt=0.0)
 
@@ -131,6 +131,7 @@ class MaskConfig(BaseModel):
 
 
 class QuadtreeConfig(BaseModel):
+    mode: Literal["grid", "quadtree"] = "grid"
     target_cell_size_mm: float = Field(default=12.0, gt=0.0)
     min_pixel_cell_size: int = Field(default=3, ge=1)
     max_pixel_cell_size: int = Field(default=96, ge=1)

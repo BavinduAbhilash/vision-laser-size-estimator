@@ -37,6 +37,27 @@ class CameraIntrinsics:
     def distortion_array(self) -> Float64Array:
         return np.asarray(self.distortion_coefficients, dtype=np.float64)
 
+    def scaled_to(self, image_width: int, image_height: int) -> CameraIntrinsics:
+        """Scale intrinsics for a resized frame from the same calibrated camera."""
+        if image_width <= 0 or image_height <= 0:
+            raise ValueError("Image dimensions must be positive")
+        scale_x = image_width / self.image_width
+        scale_y = image_height / self.image_height
+        return CameraIntrinsics(
+            image_width=image_width,
+            image_height=image_height,
+            fx=self.fx * scale_x,
+            fy=self.fy * scale_y,
+            cx=self.cx * scale_x,
+            cy=self.cy * scale_y,
+            distortion_coefficients=self.distortion_coefficients,
+            reprojection_error=self.reprojection_error,
+            checkerboard_columns=self.checkerboard_columns,
+            checkerboard_rows=self.checkerboard_rows,
+            checker_square_size_mm=self.checker_square_size_mm,
+            laser_distance_offset_mm=self.laser_distance_offset_mm,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class DistanceReading:

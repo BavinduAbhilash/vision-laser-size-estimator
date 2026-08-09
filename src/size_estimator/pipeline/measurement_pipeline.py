@@ -17,6 +17,7 @@ from size_estimator.domain.models import (
     SegmentationResult,
     UInt8Image,
 )
+from size_estimator.geometry.grid import build_distance_grid
 from size_estimator.geometry.projection import mask_area_to_mm2, physical_cell_size_to_pixels
 from size_estimator.geometry.quadtree import (
     QuadtreeOptions,
@@ -66,12 +67,13 @@ class MeasurementPipeline:
         sample = self._synchronizer.acquire()
         frame = sample.frame
         distance = sample.distance
+        intrinsics = self._intrinsics.scaled_to(frame.shape[1], frame.shape[0])
         undistorted = cast(
             UInt8Image,
             cv2.undistort(
                 frame,
-                self._intrinsics.camera_matrix,
-                self._intrinsics.distortion_array,
+                intrinsics.camera_matrix,
+                intrinsics.distortion_array,
             ),
         )
 
@@ -118,7 +120,7 @@ class MeasurementPipeline:
         )
 
         try:
-            mask_measurement = measure_mask(mask, distance_mm, self._intrinsics)
+            mask_measurement = measure_mask(mask, distance_mm, intrinsics)
         except EmptyMaskError:
             measurement = self._invalid_measurement(
                 distance_mm=distance_mm,
@@ -138,25 +140,34 @@ class MeasurementPipeline:
         minimum_width, minimum_height = physical_cell_size_to_pixels(
             self._quadtree_config.target_cell_size_mm,
             distance_mm,
-            self._intrinsics,
+            intrinsics,
             self._quadtree_config.min_pixel_cell_size,
             self._quadtree_config.max_pixel_cell_size,
         )
-        cells = build_quadtree(
-            mask,
-            QuadtreeOptions(
-                minimum_cell_width=minimum_width,
-                minimum_cell_height=minimum_height,
-                maximum_depth=self._quadtree_config.maximum_depth,
+        if self._quadtree_config.mode == "grid":
+            cells = build_distance_grid(
+                mask,
+                minimum_width,
+                minimum_height,
                 outside_threshold=self._quadtree_config.outside_threshold,
                 inside_threshold=self._quadtree_config.inside_threshold,
-            ),
-        )
+            )
+        else:
+            cells = build_quadtree(
+                mask,
+                QuadtreeOptions(
+                    minimum_cell_width=minimum_width,
+                    minimum_cell_height=minimum_height,
+                    maximum_depth=self._quadtree_config.maximum_depth,
+                    outside_threshold=self._quadtree_config.outside_threshold,
+                    inside_threshold=self._quadtree_config.inside_threshold,
+                ),
+            )
         quadtree_area = mask_area_to_mm2(
             weighted_cell_pixel_area(cells),
             distance_mm,
-            self._intrinsics.fx,
-            self._intrinsics.fy,
+            intrinsics.fx,
+            intrinsics.fy,
         )
 
         warnings = list(distance.warnings)
@@ -164,7 +175,14 @@ class MeasurementPipeline:
             frame.shape[1] != self._intrinsics.image_width
             or frame.shape[0] != self._intrinsics.image_height
         ):
-            warnings.append("Frame dimensions differ from the calibration image dimensions.")
+            warnings.append("Camera intrinsics were scaled to the input image dimensions.")
+            calibrated_aspect = self._intrinsics.image_width / self._intrinsics.image_height
+            frame_aspect = frame.shape[1] / frame.shape[0]
+            if abs(frame_aspect - calibrated_aspect) / calibrated_aspect > 0.01:
+                warnings.append(
+                    "Input aspect ratio differs from calibration; physical dimensions "
+                    "are unreliable."
+                )
         relative_area_error = (
             abs(quadtree_area - mask_measurement.area_mm2) / mask_measurement.area_mm2
         )
