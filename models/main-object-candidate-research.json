@@ -128,5 +128,38 @@
     },
     "accepted": false
   },
-  "conclusion": "The correct candidate is often present, but neither the tested automatic ranking signals nor the continued fine-tune generalized well enough to replace the deployed model and selector. No experimental selector or rejected weight artifact is used by the application, and these results do not establish 99% accuracy on arbitrary images."
+  "florence_guidance": {
+    "model_id": "microsoft/Florence-2-base-ft",
+    "model_revision": "f6c1a25888ffc1d945ee8a1a77ac833c7303d46e",
+    "tasks": [
+      "<OD>",
+      "<DENSE_REGION_CAPTION>"
+    ],
+    "frozen_rule": {
+      "guide": "largest object-detection box",
+      "candidate_score": "fraction of candidate mask contained by guide box",
+      "minimum_advantage_over_current": 0.2
+    },
+    "validation_100": {
+      "current_mean_iou": 0.5574254366816096,
+      "selected_mean_iou": 0.5628440668719916,
+      "current_iou50_rate": 0.62,
+      "selected_iou50_rate": 0.63,
+      "replacements": 15
+    },
+    "heldout_test_seed_2026": {
+      "current_mean_iou": 0.47247276968773455,
+      "selected_mean_iou": 0.43744479609441783,
+      "current_iou50_rate": 0.53,
+      "selected_iou50_rate": 0.48,
+      "replacements": 16,
+      "accepted": false
+    },
+    "heldout_test_seed_2027": {
+      "evaluated": false,
+      "reason": "The frozen rule had already failed the first held-out acceptance gate."
+    },
+    "accepted": false
+  },
+  "conclusion": "The correct candidate is often present, but neither the tested automatic ranking signals, semantic box guidance, nor the continued fine-tune generalized well enough to replace the deployed model and selector. No experimental selector or rejected weight artifact is used by the application, and these results do not establish 99% accuracy on arbitrary images."
 }

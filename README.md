@@ -465,6 +465,11 @@ cross-validation. None passed the frozen validation and held-out acceptance gate
 ranker was installed in the runtime. Aggregate results and exact upstream revisions are recorded
 in `models/main-object-candidate-research.json`.
 
+Microsoft Florence-2 semantic boxes were also tested as candidate guidance. A conservative rule
+improved proposal-only validation from 0.5574 / 62% to 0.5628 / 63%, but fell to 0.4374 / 48% on
+the first held-out seed versus the unchanged 0.4725 / 53% baseline. It was rejected before runtime
+integration or evaluation on another test seed.
+
 A further six-epoch, low-learning-rate continuation trained all 8,006 training images with mosaic
 disabled. Its best single-model validation sweep reached 0.5130 mean IoU / 55.5% IoU50, but the
 unchanged dual-proposal pipeline fell from 0.5574 / 62% to 0.5360 / 59% at the deployed confidence
