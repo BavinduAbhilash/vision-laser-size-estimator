@@ -4,6 +4,7 @@ import numpy as np
 
 from size_estimator.domain.interfaces import ObjectSegmenter
 from size_estimator.domain.models import SegmentationResult, UInt8Image
+from size_estimator.vision.candidate_selector import LinearCandidateSelector
 from size_estimator.vision.mask_selection import mask_containment_and_expansion
 
 
@@ -17,6 +18,8 @@ class HybridSegmenter:
         *,
         point_corrector: ObjectSegmenter | None = None,
         automatic_refiner: ObjectSegmenter | None = None,
+        everyday_candidate: ObjectSegmenter | None = None,
+        candidate_selector: LinearCandidateSelector | None = None,
         trigger_confidence: float = 0.25,
         trigger_quality: float = 0.25,
         minimum_mask_fraction: float = 0.03,
@@ -49,10 +52,16 @@ class HybridSegmenter:
             or maximum_refinement_area_ratio < minimum_refinement_area_ratio
         ):
             raise ValueError("Refinement area-ratio bounds are invalid")
+        if (everyday_candidate is None) != (candidate_selector is None):
+            raise ValueError(
+                "Everyday candidate and candidate selector must be configured together"
+            )
         self._primary = primary
         self._fallback = fallback
         self._point_corrector = point_corrector
         self._automatic_refiner = automatic_refiner
+        self._everyday_candidate = everyday_candidate
+        self._candidate_selector = candidate_selector
         if self._point_corrector is None and callable(
             getattr(self._fallback, "segment_at_point", None)
         ):
@@ -76,27 +85,48 @@ class HybridSegmenter:
         self._primary.load()
         self._fallback.load()
         loaded = {id(self._primary), id(self._fallback)}
-        for extra in (self._point_corrector, self._automatic_refiner):
+        for extra in (
+            self._point_corrector,
+            self._automatic_refiner,
+            self._everyday_candidate,
+        ):
             if extra is not None and id(extra) not in loaded:
                 extra.load()
                 loaded.add(id(extra))
+        if self._candidate_selector is not None:
+            self._candidate_selector.load()
 
     def segment(self, frame: UInt8Image) -> SegmentationResult:
         primary = self._primary.segment(frame)
         needs_fallback = self._requires_fallback(primary)
         if not needs_fallback and not self._always_compare_fallback:
-            return self._finalize(primary, frame)
+            return self._complete_proposal(
+                primary,
+                primary,
+                None,
+                "trained-yolo",
+                frame,
+            )
 
         self._release_cuda_cache()
         fallback = self._fallback.segment(frame)
         if not np.any(fallback.mask):
-            return self._finalize(primary, frame)
+            return self._complete_proposal(
+                primary,
+                primary,
+                fallback,
+                "trained-yolo",
+                frame,
+            )
         if not np.any(primary.mask):
-            return self._finalize(
+            return self._complete_proposal(
                 self._fallback_result(
                     fallback,
                     "Primary model returned no mask; fallback accepted.",
                 ),
+                primary,
+                fallback,
+                "yoloe-refinement",
                 frame,
             )
 
@@ -104,28 +134,40 @@ class HybridSegmenter:
         if needs_fallback and fallback.quality_score >= primary.quality_score:
             accepted, relationship = self._compatible_expansion(primary, fallback)
             if accepted:
-                return self._finalize(
+                return self._complete_proposal(
                     self._fallback_result(
                         fallback,
                         f"Primary quality gate triggered. Fallback accepted ({relationship}).",
                     ),
+                    primary,
+                    fallback,
+                    "yoloe-refinement",
                     frame,
                 )
             containment_rejection = f"Fallback rejected by containment gate ({relationship})."
 
         competing, relationship = self._is_compelling_competitor(primary, fallback)
         if self._always_compare_fallback and competing:
-            return self._finalize(
+            return self._complete_proposal(
                 self._fallback_result(
                     fallback,
                     "Full candidate comparison accepted a stronger open-world mask "
                     f"({relationship}).",
                 ),
+                primary,
+                fallback,
+                "yoloe-confidence-competitor",
                 frame,
             )
         if containment_rejection is not None:
             primary = self._with_reason(primary, f"{containment_rejection} Kept primary mask.")
-        return self._finalize(primary, frame)
+        return self._complete_proposal(
+            primary,
+            primary,
+            fallback,
+            "trained-yolo",
+            frame,
+        )
 
     def segment_at_point(self, frame: UInt8Image, x: int, y: int) -> SegmentationResult:
         prompt_method = getattr(self._point_corrector, "segment_at_point", None)
@@ -206,6 +248,27 @@ class HybridSegmenter:
     ) -> SegmentationResult:
         refined = self._refine_from_box(result, frame)
         return self._reject_if_weak(refined, frame)
+
+    def _complete_proposal(
+        self,
+        proposal: SegmentationResult,
+        primary: SegmentationResult,
+        fallback: SegmentationResult | None,
+        proposal_source: str,
+        frame: UInt8Image,
+    ) -> SegmentationResult:
+        if self._everyday_candidate is not None and self._candidate_selector is not None:
+            self._release_cuda_cache()
+            candidate = self._everyday_candidate.segment(frame)
+            decision = self._candidate_selector.select(
+                primary,
+                fallback,
+                proposal,
+                candidate,
+                proposal_source,
+            )
+            proposal = decision.selected
+        return self._finalize(proposal, frame)
 
     def _refine_from_box(
         self,

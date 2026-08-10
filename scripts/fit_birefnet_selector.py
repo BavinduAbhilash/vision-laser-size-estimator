@@ -3,63 +3,22 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-BASELINE_FEATURES = (
-    "primary_confidence",
-    "primary_quality",
-    "primary_area_fraction",
-    "fallback_confidence",
-    "fallback_quality",
-    "fallback_area_fraction",
-    "source_iou",
-    "source_containment",
-    "fallback_containment",
-    "source_expansion",
-    "primary_center_x",
-    "primary_center_y",
-    "primary_center_distance",
-    "primary_bbox_area_fraction",
-    "primary_bbox_fill_fraction",
-    "primary_edge_coverage",
-    "fallback_center_x",
-    "fallback_center_y",
-    "fallback_center_distance",
-    "fallback_bbox_area_fraction",
-    "fallback_bbox_fill_fraction",
-    "fallback_edge_coverage",
-)
-CANDIDATE_FEATURES = (
-    "area_fraction",
-    "center_x",
-    "center_y",
-    "center_distance",
-    "bbox_area_fraction",
-    "bbox_fill_fraction",
-    "edge_coverage",
-    "foreground_probability",
-    "background_probability",
-    "uncertain_fraction",
-    "current_candidate_iou",
-    "current_contained_by_candidate",
-    "candidate_contained_by_current",
-    "candidate_current_area_ratio",
-)
-PROPOSAL_SOURCES = (
-    "trained-yolo",
-    "yoloe-refinement",
-    "yoloe-confidence-competitor",
-    "rejected",
+from size_estimator.vision.candidate_selector import (
+    candidate_selector_feature_row as _feature_row,
 )
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Fit a training-only selector between the deployed proposal and BiRefNet"
+        description=(
+            "Fit a training-only selector between the deployed proposal and a candidate mask"
+        )
     )
     parser.add_argument("--training-candidate-report", type=Path, required=True)
     parser.add_argument("--training-baseline-report", type=Path, required=True)
@@ -94,52 +53,6 @@ def _summary(values: np.ndarray) -> dict[str, float]:
         "iou50_rate": float(np.mean(values >= 0.5)),
         "iou75_rate": float(np.mean(values >= 0.75)),
     }
-
-
-def _safe_ratio(numerator: float, denominator: float) -> float:
-    return min(20.0, numerator / max(1e-6, denominator))
-
-
-def _feature_row(
-    candidate: Mapping[str, Any],
-    baseline: Mapping[str, Any],
-) -> tuple[list[str], list[float]]:
-    names: list[str] = []
-    values: list[float] = []
-
-    def add(name: str, value: float) -> None:
-        names.append(name)
-        values.append(float(np.nan_to_num(value, nan=0.0, posinf=20.0, neginf=-20.0)))
-
-    for key in BASELINE_FEATURES:
-        add(f"baseline_{key}", float(baseline.get(key, 0.0)))
-    candidate_features = candidate["candidate_features"]
-    for key in CANDIDATE_FEATURES:
-        add(f"candidate_{key}", float(candidate_features.get(key, 0.0)))
-    add("candidate_probability_mean", float(candidate.get("probability_mean", 0.0)))
-    add("candidate_probability_max", float(candidate.get("probability_max", 0.0)))
-    for source in PROPOSAL_SOURCES:
-        add(f"proposal_source_{source}", float(baseline.get("proposal_source") == source))
-
-    candidate_area = float(candidate_features.get("area_fraction", 0.0))
-    candidate_bbox = float(candidate_features.get("bbox_area_fraction", 0.0))
-    candidate_center = float(candidate_features.get("center_distance", 1.0))
-    candidate_edge = float(candidate_features.get("edge_coverage", 0.0))
-    for prefix in ("primary", "fallback"):
-        baseline_area = float(baseline.get(f"{prefix}_area_fraction", 0.0))
-        baseline_bbox = float(baseline.get(f"{prefix}_bbox_area_fraction", 0.0))
-        baseline_center = float(baseline.get(f"{prefix}_center_distance", 1.0))
-        baseline_edge = float(baseline.get(f"{prefix}_edge_coverage", 0.0))
-        add(f"candidate_{prefix}_area_ratio", _safe_ratio(candidate_area, baseline_area))
-        add(f"candidate_{prefix}_bbox_ratio", _safe_ratio(candidate_bbox, baseline_bbox))
-        add(f"candidate_{prefix}_center_delta", candidate_center - baseline_center)
-        add(f"candidate_{prefix}_edge_delta", candidate_edge - baseline_edge)
-    add(
-        "candidate_probability_margin",
-        float(candidate_features.get("foreground_probability", 0.0))
-        - float(candidate_features.get("background_probability", 0.0)),
-    )
-    return names, values
 
 
 def _load_rows(path: Path) -> dict[str, dict[str, Any]]:

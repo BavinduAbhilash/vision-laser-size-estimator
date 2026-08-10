@@ -20,14 +20,43 @@ _summary = cast(Callable[[np.ndarray], dict[str, float]], _FIT_SCRIPT["_summary"
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Evaluate a frozen BiRefNet proposal selector without refitting it"
+        description="Evaluate a frozen proposal selector without refitting it"
     )
     parser.add_argument("--candidate-report", type=Path, required=True)
     parser.add_argument("--baseline-report", type=Path, required=True)
     parser.add_argument("--selector", type=Path, required=True)
     parser.add_argument("--expected-selector-sha256", required=True)
+    parser.add_argument(
+        "--decision-threshold",
+        type=float,
+        help="Frozen predicted-IoU advantage threshold; defaults to the artifact value",
+    )
+    parser.add_argument(
+        "--minimum-candidate-agreement",
+        type=float,
+        default=0.0,
+        help="Require this mask IoU between the current and candidate proposals",
+    )
     parser.add_argument("--output", type=Path, required=True)
     return parser
+
+
+def _candidate_choices(
+    predictions: np.ndarray,
+    features: np.ndarray,
+    feature_names: Sequence[str],
+    *,
+    decision_threshold: float,
+    minimum_candidate_agreement: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    if not 0.0 <= minimum_candidate_agreement <= 1.0:
+        raise ValueError("Minimum candidate agreement must be inside [0, 1]")
+    agreement_name = "candidate_current_candidate_iou"
+    if agreement_name not in feature_names:
+        raise ValueError("Selector features do not contain candidate agreement")
+    agreements = features[:, feature_names.index(agreement_name)]
+    choices = (predictions > decision_threshold) & (agreements >= minimum_candidate_agreement)
+    return choices, agreements
 
 
 def evaluate(args: argparse.Namespace) -> dict[str, Any]:
@@ -48,8 +77,18 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
     if feature_names != artifact["feature_names"]:
         raise ValueError("Frozen selector and evaluation feature schemas differ")
     predictions = np.asarray(artifact["estimator"].predict(features), dtype=np.float64)
-    threshold = float(artifact["decision_threshold"])
-    use_candidate = predictions > threshold
+    threshold = (
+        float(artifact["decision_threshold"])
+        if args.decision_threshold is None
+        else float(args.decision_threshold)
+    )
+    use_candidate, agreements = _candidate_choices(
+        predictions,
+        features,
+        feature_names,
+        decision_threshold=threshold,
+        minimum_candidate_agreement=args.minimum_candidate_agreement,
+    )
     selected_ious = np.where(use_candidate, candidate_ious, current_ious)
     current_summary = _summary(current_ious)
     selected_summary = {
@@ -65,6 +104,7 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         "selector_sha256": actual_hash,
         "selected_model": artifact["selected_model"],
         "decision_threshold": threshold,
+        "minimum_candidate_agreement": args.minimum_candidate_agreement,
         "candidate_report": str(args.candidate_report.resolve()),
         "baseline_report": str(args.baseline_report.resolve()),
         "sample_size": len(images),
@@ -77,14 +117,24 @@ def evaluate(args: argparse.Namespace) -> dict[str, Any]:
             {
                 "image": image,
                 "predicted_iou_delta": float(prediction),
+                "candidate_agreement": float(agreement),
                 "candidate_selected": bool(selected),
                 "current_iou": float(current_iou),
                 "candidate_iou": float(candidate_iou),
                 "selected_iou": float(selected_iou),
             }
-            for image, prediction, selected, current_iou, candidate_iou, selected_iou in zip(
+            for (
+                image,
+                prediction,
+                agreement,
+                selected,
+                current_iou,
+                candidate_iou,
+                selected_iou,
+            ) in zip(
                 images,
                 predictions,
+                agreements,
                 use_candidate,
                 current_ious,
                 candidate_ious,

@@ -31,6 +31,9 @@ models/*
 !models/sam2.1-t.benchmark.json
 !models/hybrid-seg.benchmark.json
 !models/yoloe-26s-seg-pf.pt
+!models/yolo26m-seg.pt
+!models/everyday-object-selector.json
+!models/everyday-object-selector.benchmark.json
 !models/yolo-yoloe26s-containment.benchmark.json
 !models/sam2-box-refinement-val100.benchmark.json
 !models/sam2-box-refinement-test100.benchmark.json

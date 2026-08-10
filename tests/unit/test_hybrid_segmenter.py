@@ -4,6 +4,10 @@ import cv2
 import numpy as np
 
 from size_estimator.domain.models import SegmentationResult, UInt8Image
+from size_estimator.vision.candidate_selector import (
+    CandidateSelectorDecision,
+    LinearCandidateSelector,
+)
 from size_estimator.vision.hybrid_segmenter import HybridSegmenter
 
 
@@ -44,6 +48,31 @@ class FakeBoxSegmenter(FakeSegmenter):
     ) -> SegmentationResult:
         self.bbox = bbox
         return self.result
+
+
+class FakeCandidateSelector(LinearCandidateSelector):
+    def __init__(self) -> None:
+        self.loaded = False
+        self.select_calls = 0
+
+    def load(self) -> None:
+        self.loaded = True
+
+    def select(
+        self,
+        primary: SegmentationResult,
+        fallback: SegmentationResult | None,
+        current: SegmentationResult,
+        candidate: SegmentationResult,
+        proposal_source: str,
+    ) -> CandidateSelectorDecision:
+        assert self.loaded
+        assert primary.model_source == "trained-yolo"
+        assert fallback is None
+        assert current.model_source == "trained-yolo"
+        assert proposal_source == "trained-yolo"
+        self.select_calls += 1
+        return CandidateSelectorDecision(candidate, 0.12, 0.8, True)
 
 
 def result(
@@ -117,6 +146,49 @@ def test_hybrid_skips_fallback_for_strong_primary_mask() -> None:
 
     assert selected.model_source == "trained-yolo"
     assert fallback.segment_calls == 0
+
+
+def test_everyday_candidate_is_loaded_and_selected_after_primary_proposal() -> None:
+    primary = FakeSegmenter(
+        result(
+            confidence=0.91,
+            quality=0.82,
+            source="trained-yolo",
+            rectangle=(20, 20, 80, 80),
+        )
+    )
+    fallback = FakeSegmenter(
+        result(
+            confidence=0.60,
+            quality=0.70,
+            source="yoloe-open-vocabulary-refinement",
+            rectangle=(18, 18, 82, 82),
+        )
+    )
+    candidate = FakeSegmenter(
+        result(
+            confidence=0.95,
+            quality=0.90,
+            source="coco-yolo26m-everyday-object",
+            rectangle=(19, 19, 81, 81),
+        )
+    )
+    selector = FakeCandidateSelector()
+    segmenter = HybridSegmenter(
+        primary,
+        fallback,
+        everyday_candidate=candidate,
+        candidate_selector=selector,
+    )
+    segmenter.load()
+
+    selected = segmenter.segment(np.zeros((100, 100, 3), dtype=np.uint8))
+
+    assert selected.model_source == "coco-yolo26m-everyday-object"
+    assert fallback.segment_calls == 0
+    assert candidate.loaded is True
+    assert candidate.segment_calls == 1
+    assert selector.select_calls == 1
 
 
 def test_full_candidate_comparison_accepts_a_much_more_confident_fallback() -> None:

@@ -18,6 +18,7 @@ _best_threshold = cast(Callable[..., tuple[float, dict[str, float]]], _SCRIPT["_
 
 def candidate_row() -> dict[str, Any]:
     return {
+        "candidate_class_name": "bottle",
         "probability_mean": 0.4,
         "probability_max": 0.99,
         "candidate_features": {
@@ -59,6 +60,9 @@ def test_feature_row_contains_observable_values_but_no_iou_targets() -> None:
     assert len(names) == len(values)
     assert "candidate_primary_area_ratio" in names
     assert "candidate_probability_margin" in names
+    assert values[names.index("candidate_class_bottle")] == 1.0
+    assert values[names.index("candidate_class_person")] == 0.0
+    assert values[names.index("candidate_class_unknown")] == 0.0
     assert "proposal_source_trained-yolo" in names
     assert "baseline_source_iou" in names
     assert "baseline_primary_iou" not in names

@@ -161,5 +161,22 @@
     },
     "accepted": false
   },
-  "conclusion": "The correct candidate is often present, but neither the tested automatic ranking signals, semantic box guidance, nor the continued fine-tune generalized well enough to replace the deployed model and selector. No experimental selector or rejected weight artifact is used by the application, and these results do not establish 99% accuracy on arbitrary images."
+  "coco_yolo26m_everyday_candidate": {
+    "checkpoint_sha256": "16b636f04e8fb6a325b3370f22dc5e5535ff473e384f4d041fd28d788f6ee9f5",
+    "selector_sha256": "b889897a4946e7b53948178e9b81ce0e13c400a9d8455576559b703786c03710",
+    "frozen_gate": {
+      "predicted_iou_delta_greater_than": 0.0,
+      "minimum_current_candidate_mask_iou": 0.55
+    },
+    "disjoint_final_holdout_100": {
+      "current_mean_iou": 0.5554751345140067,
+      "selected_mean_iou": 0.5601482942827194,
+      "current_iou50_rate": 0.6,
+      "selected_iou50_rate": 0.6,
+      "current_iou75_rate": 0.52,
+      "selected_iou75_rate": 0.52
+    },
+    "accepted": true
+  },
+  "conclusion": "The continued custom-model fine-tune, BiRefNet, raw-candidate rankers, and Florence guidance did not generalize and remain excluded. A conservative selector for a complementary COCO-pretrained YOLO26m proposal passed validation, two development seeds, and a disjoint 100-image final holdout, so only that validated candidate path is enabled. These results do not establish 99% accuracy on arbitrary images."
 }

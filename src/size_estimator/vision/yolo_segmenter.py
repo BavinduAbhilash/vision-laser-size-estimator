@@ -20,13 +20,21 @@ class YoloSegmenter:
         image_size: int = 640,
         selection_policy: SelectionPolicy = "largest",
         model_source: str = "trained-yolo",
+        end_to_end: bool | None = None,
+        retina_masks: bool = False,
+        max_detections: int = 100,
     ) -> None:
+        if max_detections <= 0:
+            raise ValueError("Maximum detections must be positive")
         self._model_path = model_path
         self._confidence_threshold = confidence_threshold
         self._device = device
         self._image_size = image_size
         self._selection_policy = selection_policy
         self._model_source = model_source
+        self._end_to_end = end_to_end
+        self._retina_masks = retina_masks
+        self._max_detections = max_detections
         self._model: Any | None = None
 
     def load(self) -> None:
@@ -44,12 +52,19 @@ class YoloSegmenter:
     def segment(self, frame: UInt8Image) -> SegmentationResult:
         if self._model is None:
             raise RuntimeError("YOLO segmenter is not loaded")
+        prediction_options: dict[str, Any] = {
+            "source": frame,
+            "conf": self._confidence_threshold,
+            "device": self._device,
+            "imgsz": self._image_size,
+            "verbose": False,
+            "retina_masks": self._retina_masks,
+            "max_det": self._max_detections,
+        }
+        if self._end_to_end is not None:
+            prediction_options["end2end"] = self._end_to_end
         results = self._model.predict(
-            source=frame,
-            conf=self._confidence_threshold,
-            device=self._device,
-            imgsz=self._image_size,
-            verbose=False,
+            **prediction_options,
         )
         if not results or results[0].masks is None or results[0].boxes is None:
             return SegmentationResult(
