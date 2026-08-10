@@ -79,5 +79,54 @@
       "accepted_for_heldout_evaluation": false
     }
   },
-  "conclusion": "The correct candidate is often present, but no tested automatic ranking signal generalized well enough to replace the deployed selector. No experimental selector or weight artifact is used by the application, and these results do not establish 99% accuracy on arbitrary images."
+  "continued_fine_tune": {
+    "base_checkpoint_sha256": "1d23c94542b3ceacee821a166f7360b089d16673d2f57bf3585ed07afedfb9a5",
+    "candidate_checkpoint_sha256": "1ee3ec44119e6f6f1d74b235f2a322b2fd6a03b70c85190a1e338702f7b7105f",
+    "training": {
+      "epochs": 6,
+      "best_epoch": 2,
+      "training_images": 8006,
+      "validation_images": 1026,
+      "initial_learning_rate": 0.0001,
+      "final_learning_rate_factor": 0.5,
+      "mosaic_disabled": true,
+      "best_validation_mask_precision": 0.58828,
+      "best_validation_mask_recall": 0.44384,
+      "best_validation_mask_map50": 0.46799,
+      "best_validation_mask_map50_95": 0.33815
+    },
+    "single_model_validation_200": {
+      "current_best_mean_iou": 0.5056213698110711,
+      "current_best_iou50_rate": 0.54,
+      "candidate_best_mean_iou": 0.5130275540188366,
+      "candidate_best_iou50_rate": 0.555,
+      "candidate_best_confidence": 0.1
+    },
+    "dual_proposal_validation_100": {
+      "current_confidence_0_15": {
+        "mean_iou": 0.5574254366816096,
+        "iou50_rate": 0.62
+      },
+      "candidate_confidence_0_15": {
+        "mean_iou": 0.5360057929607371,
+        "iou50_rate": 0.59
+      },
+      "candidate_confidence_0_10": {
+        "mean_iou": 0.5491170023424095,
+        "iou50_rate": 0.6
+      }
+    },
+    "heldout_test_968": {
+      "current_mask_precision": 0.5543990634001156,
+      "candidate_mask_precision": 0.5493431798363685,
+      "current_mask_recall": 0.41817155756207675,
+      "candidate_mask_recall": 0.41756375424457876,
+      "current_mask_map50": 0.43846807107929475,
+      "candidate_mask_map50": 0.4358785396276871,
+      "current_mask_map50_95": 0.3031541869849047,
+      "candidate_mask_map50_95": 0.30042055894991415
+    },
+    "accepted": false
+  },
+  "conclusion": "The correct candidate is often present, but neither the tested automatic ranking signals nor the continued fine-tune generalized well enough to replace the deployed model and selector. No experimental selector or rejected weight artifact is used by the application, and these results do not establish 99% accuracy on arbitrary images."
 }

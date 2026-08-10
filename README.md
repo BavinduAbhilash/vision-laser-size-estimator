@@ -465,6 +465,12 @@ cross-validation. None passed the frozen validation and held-out acceptance gate
 ranker was installed in the runtime. Aggregate results and exact upstream revisions are recorded
 in `models/main-object-candidate-research.json`.
 
+A further six-epoch, low-learning-rate continuation trained all 8,006 training images with mosaic
+disabled. Its best single-model validation sweep reached 0.5130 mean IoU / 55.5% IoU50, but the
+unchanged dual-proposal pipeline fell from 0.5574 / 62% to 0.5360 / 59% at the deployed confidence
+and to 0.5491 / 60% at the candidate's preferred confidence. Held-out mask mAP also fell slightly,
+so the checkpoint was rejected and is not distributed as the runtime model.
+
 Install the optional reproducibility dependencies and inspect raw candidates with:
 
 ```powershell

@@ -41,6 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Evaluate SAM2 box refinement of the custom-YOLO-to-YOLOE mask cascade"
     )
     parser.add_argument("--model", type=Path, default=Path("models/yolo-seg.pt"))
+    parser.add_argument("--primary-confidence", type=float, default=0.15)
     parser.add_argument(
         "--refinement-model",
         type=Path,
@@ -566,6 +567,8 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("Saliency candidate features require --record-raw-candidates")
     if not 0.0 <= args.box_padding_fraction <= 1.0:
         raise ValueError("Box padding fraction must be between zero and one")
+    if not 0.0 < args.primary_confidence < 1.0:
+        raise ValueError("Primary confidence must be between zero and one")
     image_root = args.dataset / "images" / args.split
     label_root = args.dataset / "labels" / args.split
     images = sorted(
@@ -657,7 +660,7 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
         primary_batch: Any = primary_model.predict(
             source=frame,
             imgsz=640,
-            conf=0.15,
+            conf=args.primary_confidence,
             device=args.device,
             verbose=False,
             max_det=100,
@@ -686,7 +689,12 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
             width,
             height,
         )
-        primary = select_mask(primary_masks, primary_confidences, 0.15, "largest")
+        primary = select_mask(
+            primary_masks,
+            primary_confidences,
+            args.primary_confidence,
+            "largest",
+        )
         fallback = select_mask(fallback_masks, fallback_confidences, 0.05, "salient")
         primary_mask = (
             _resize_bool_mask(primary.mask, width, height) if primary is not None else None
@@ -891,6 +899,7 @@ def benchmark(args: argparse.Namespace) -> dict[str, Any]:
     )
     return {
         "primary_model": str(args.model.resolve()),
+        "primary_confidence": args.primary_confidence,
         "refinement_model": str(args.refinement_model.resolve()),
         "sam_model": None if args.skip_sam else str(args.sam_model.resolve()),
         "sam_skipped": args.skip_sam,

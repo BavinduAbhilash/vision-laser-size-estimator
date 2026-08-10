@@ -10,6 +10,7 @@ import numpy as np
 from size_estimator.vision.mask_selection import SelectedMask
 
 _SCRIPT = runpy.run_path(str(Path(__file__).parents[2] / "scripts" / "benchmark_box_refinement.py"))
+_build_parser = cast(Callable[[], Any], _SCRIPT["build_parser"])
 _mask_bbox = cast(Callable[[np.ndarray, float], list[float] | None], _SCRIPT["_mask_bbox"])
 _gate_summary = cast(Callable[..., dict[str, Any]], _SCRIPT["_gate_summary"])
 _geometry_features = cast(
@@ -54,6 +55,13 @@ def test_mask_bbox_applies_fractional_padding_and_clamps_to_frame() -> None:
 
     assert _mask_bbox(mask, 0.0) == [3.0, 2.0, 90.0, 80.0]
     assert _mask_bbox(mask, 0.1) == [0.0, 0.0, 99.0, 88.0]
+
+
+def test_primary_confidence_is_configurable_for_checkpoint_comparisons() -> None:
+    parser = _build_parser()
+
+    assert parser.parse_args([]).primary_confidence == 0.15
+    assert parser.parse_args(["--primary-confidence", "0.10"]).primary_confidence == 0.10
 
 
 def test_mask_bbox_returns_none_for_empty_mask() -> None:
