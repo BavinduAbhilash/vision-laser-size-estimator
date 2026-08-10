@@ -456,6 +456,22 @@ The complete reproducible reports, including seed and sampled image IDs, are sto
 `models/sam2-box-refinement-test100.benchmark.json`, and
 `models/sam2-box-refinement-test100-seed2027.benchmark.json`.
 
+An additional candidate-recall study evaluated every raw custom-YOLO and YOLOE mask rather than
+only each model's default selection. On the seeded 100-image validation sample, at least one raw
+candidate reached IoU 0.50 in 95% of images, but the deployed observable selector reached 62%.
+This identifies candidate ranking—not candidate generation—as the main remaining bottleneck.
+Geometry, CLIP semantics, and BiRefNet foreground agreement were evaluated with image-grouped
+cross-validation. None passed the frozen validation and held-out acceptance gates, so no rejected
+ranker was installed in the runtime. Aggregate results and exact upstream revisions are recorded
+in `models/main-object-candidate-research.json`.
+
+Install the optional reproducibility dependencies and inspect raw candidates with:
+
+```powershell
+py -m uv sync --extra yolo --extra research
+py -m uv run python scripts/benchmark_box_refinement.py --split val --sample-size 100 --seed 2026 --skip-sam --record-raw-candidates --output data/outputs/raw-candidates-val100.json
+```
+
 Run the benchmark on at least 100 labeled images with:
 
 ```powershell

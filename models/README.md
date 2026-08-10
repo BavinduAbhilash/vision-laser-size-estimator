@@ -23,6 +23,10 @@ uv sync --extra yolo
 The application never downloads model weights automatically. Mock mode needs no model file. The
 benchmark JSON files record reproducible main-object policy evaluations; they are not model
 weights and do not claim universal accuracy.
+`main-object-candidate-research.json` summarizes rejected candidate-ranking experiments and the
+large gap between raw-candidate recall and automatic selection. The full per-image research
+reports stay under ignored `data/outputs/` because they contain dataset filenames and can exceed
+60 MB.
 
 The prompt-free checkpoint came from the official
 [Ultralytics v8.4.0 asset release](https://github.com/ultralytics/assets/releases/tag/v8.4.0).

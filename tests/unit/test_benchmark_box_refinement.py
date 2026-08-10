@@ -16,6 +16,13 @@ _geometry_features = cast(
     Callable[[np.ndarray | None], dict[str, float]],
     _SCRIPT["_geometry_features"],
 )
+_raw_mask_oracle = cast(Callable[..., float], _SCRIPT["_raw_mask_oracle"])
+_raw_candidate_rows = cast(Callable[..., list[dict[str, Any]]], _SCRIPT["_raw_candidate_rows"])
+_candidate_clip_images = cast(Callable[..., list[Any]], _SCRIPT["_candidate_clip_images"])
+_candidate_saliency_features = cast(
+    Callable[..., list[dict[str, float]]],
+    _SCRIPT["_candidate_saliency_features"],
+)
 _choose_proposal = cast(
     Callable[[SelectedMask | None, SelectedMask | None, int, int], tuple[np.ndarray | None, str]],
     _SCRIPT["_choose_proposal"],
@@ -65,6 +72,77 @@ def test_geometry_features_describe_centered_compact_masks() -> None:
     assert features["bbox_area_fraction"] == 0.25
     assert features["bbox_fill_fraction"] == 1.0
     assert features["edge_coverage"] == 0.0
+
+
+def test_raw_mask_oracle_finds_the_best_unselected_candidate() -> None:
+    target = np.zeros((20, 20), dtype=bool)
+    target[5:15, 5:15] = True
+    wrong = np.zeros((20, 20), dtype=np.float32)
+    wrong[0:3, 0:3] = 1.0
+    correct = target.astype(np.float32)
+
+    score = _raw_mask_oracle(np.stack((wrong, correct)), target, 20, 20)
+
+    assert score == 1.0
+
+
+def test_raw_candidate_rows_capture_cross_source_consensus_without_target_leakage() -> None:
+    target = np.zeros((20, 20), dtype=bool)
+    target[5:15, 5:15] = True
+    wrong = np.zeros((20, 20), dtype=np.float32)
+    wrong[0:3, 0:3] = 1.0
+    correct = target.astype(np.float32)
+    primary_masks = np.stack((wrong, correct))
+    fallback_masks = np.stack((correct,))
+
+    rows = _raw_candidate_rows(
+        "trained-yolo",
+        primary_masks,
+        np.asarray([0.9, 0.8], dtype=np.float32),
+        fallback_masks,
+        np.asarray([0.7], dtype=np.float32),
+        target,
+        20,
+        20,
+        correct.astype(bool),
+    )
+
+    assert len(rows) == 2
+    assert rows[0]["confidence_rank"] == 0.0
+    assert rows[1]["target_iou"] == 1.0
+    assert rows[1]["cross_source_iou"] == 1.0
+    assert rows[1]["is_current_proposal"] is True
+
+
+def test_candidate_clip_images_include_full_crop_and_isolated_views() -> None:
+    frame = np.full((20, 30, 3), 240, dtype=np.uint8)
+    frame[5:15, 10:20] = 20
+    mask = np.zeros((20, 30), dtype=np.float32)
+    mask[5:15, 10:20] = 1.0
+
+    images = _candidate_clip_images(frame, [mask])
+
+    assert len(images) == 3
+    assert images[0].size == (30, 20)
+    assert images[1].size == images[2].size
+    assert np.asarray(images[2])[0, 0].tolist() == [127, 127, 127]
+
+
+def test_candidate_saliency_features_measure_foreground_agreement() -> None:
+    probability = np.full((20, 20), 0.1, dtype=np.float32)
+    saliency = np.zeros((20, 20), dtype=bool)
+    saliency[5:15, 5:15] = True
+    probability[saliency] = 0.9
+    matching = saliency.astype(np.float32)
+    wrong = np.zeros((20, 20), dtype=np.float32)
+    wrong[0:4, 0:4] = 1.0
+
+    features = _candidate_saliency_features([matching, wrong], probability, saliency)
+
+    assert features[0]["saliency_iou"] == 1.0
+    assert features[0]["saliency_candidate_containment"] == 1.0
+    assert features[0]["saliency_probability_contrast"] > 0.7
+    assert features[1]["saliency_iou"] == 0.0
 
 
 def test_high_confidence_competitor_can_replace_a_wrong_but_strong_primary() -> None:

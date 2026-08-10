@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "purpose": "Reproducible aggregate evidence for category-agnostic main-object candidate ranking",
+  "dataset": {
+    "source": "Open Images V7 segmentation polygons",
+    "selection_seed": 2026,
+    "metric": "binary mask intersection-over-union against the largest labeled object",
+    "training_images": 1000,
+    "validation_images": 100,
+    "heldout_test_images_per_seed": 100
+  },
+  "proposal_baseline": {
+    "training": {
+      "mean_iou": 0.6119108703195458,
+      "iou50_rate": 0.68,
+      "iou75_rate": 0.601
+    },
+    "validation": {
+      "mean_iou": 0.5574254366816096,
+      "iou50_rate": 0.62,
+      "iou75_rate": 0.54
+    }
+  },
+  "raw_candidate_oracle": {
+    "description": "Diagnostic upper bound that chooses the highest-IoU raw YOLO or YOLOE mask using the label; it is not deployable accuracy.",
+    "training": {
+      "mean_iou": 0.8343532611891059,
+      "iou50_rate": 0.937,
+      "iou75_rate": 0.834
+    },
+    "validation": {
+      "mean_iou": 0.8286843844710409,
+      "iou50_rate": 0.95,
+      "iou75_rate": 0.81
+    }
+  },
+  "birefnet_candidate": {
+    "model_id": "ZhengPeng7/BiRefNet_512x512",
+    "model_revision": "678c37f9158280a2b3000b566ecd12bfbfd1a09c",
+    "image_size": 512,
+    "threshold": 0.25,
+    "mask_policy": "largest-component",
+    "validation": {
+      "mean_iou": 0.4977066575175295,
+      "iou50_rate": 0.48,
+      "iou75_rate": 0.42
+    }
+  },
+  "birefnet_selector": {
+    "validation": {
+      "current_mean_iou": 0.5574254366816096,
+      "selected_mean_iou": 0.570763839261254,
+      "current_iou50_rate": 0.62,
+      "selected_iou50_rate": 0.62,
+      "candidate_rate": 0.07
+    },
+    "heldout_test_seed_2026": {
+      "current_mean_iou": 0.47247276968773455,
+      "selected_mean_iou": 0.4596820003105456,
+      "current_iou50_rate": 0.53,
+      "selected_iou50_rate": 0.51,
+      "accepted": false
+    },
+    "heldout_test_seed_2027": {
+      "current_mean_iou": 0.541771612129653,
+      "selected_mean_iou": 0.5400772455244346,
+      "current_iou50_rate": 0.6,
+      "selected_iou50_rate": 0.6,
+      "accepted": false
+    }
+  },
+  "raw_candidate_rankers": {
+    "geometry_only": {
+      "validation_at_training_threshold_mean_iou": 0.5423846772563615,
+      "accepted_for_heldout_evaluation": false
+    },
+    "geometry_plus_birefnet_agreement": {
+      "validation_at_training_threshold_mean_iou": 0.5448736247269163,
+      "accepted_for_heldout_evaluation": false
+    }
+  },
+  "conclusion": "The correct candidate is often present, but no tested automatic ranking signal generalized well enough to replace the deployed selector. No experimental selector or weight artifact is used by the application, and these results do not establish 99% accuracy on arbitrary images."
+}
