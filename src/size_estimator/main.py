@@ -18,6 +18,7 @@ from size_estimator.domain.models import CameraIntrinsics, PipelineFrameResult
 from size_estimator.pipeline.measurement_pipeline import MeasurementPipeline
 from size_estimator.simulation.simulated_camera import SimulatedCameraSource
 from size_estimator.simulation.world import SimulationWorld
+from size_estimator.vision.candidate_selector import LinearCandidateSelector
 from size_estimator.vision.hybrid_segmenter import HybridSegmenter
 from size_estimator.vision.mock_segmenter import MockSegmenter
 from size_estimator.vision.sam2_segmenter import Sam2Segmenter
@@ -84,6 +85,26 @@ def create_segmenter(config: AppConfig) -> ObjectSegmenter:
         if config.segmentation.fallback_model_path.is_file()
         else None
     )
+    everyday_candidate: ObjectSegmenter | None = None
+    candidate_selector: LinearCandidateSelector | None = None
+    if (
+        config.segmentation.everyday_candidate_enabled
+        and config.segmentation.everyday_model_path.is_file()
+        and config.segmentation.everyday_selector_path.is_file()
+    ):
+        everyday_candidate = YoloSegmenter(
+            model_path=config.segmentation.everyday_model_path,
+            confidence_threshold=config.segmentation.everyday_confidence_threshold,
+            device=config.segmentation.device,
+            image_size=config.segmentation.everyday_image_size,
+            selection_policy="largest",
+            model_source="coco-yolo26m-everyday-object",
+            end_to_end=False,
+            retina_masks=True,
+        )
+        candidate_selector = LinearCandidateSelector(
+            config.segmentation.everyday_selector_path
+        )
     if config.segmentation.refinement_model_path.is_file():
         return HybridSegmenter(
             primary,
@@ -99,6 +120,8 @@ def create_segmenter(config: AppConfig) -> ObjectSegmenter:
             automatic_refiner=(
                 point_corrector if config.segmentation.box_refinement_enabled else None
             ),
+            everyday_candidate=everyday_candidate,
+            candidate_selector=candidate_selector,
             minimum_primary_containment=config.segmentation.minimum_primary_containment,
             minimum_expansion=config.segmentation.minimum_fallback_expansion,
             maximum_expansion=config.segmentation.maximum_fallback_expansion,

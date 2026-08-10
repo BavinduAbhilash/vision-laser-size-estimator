@@ -127,8 +127,8 @@ DASHBOARD_HTML = r"""<!doctype html>
   <section id="measurementWorkspace" class="panel measurement-workspace" data-testid="measurement-workspace">
     <div class="workspace-head"><div><div class="eyebrow">Interactive inference</div>
       <h2>Upload an image and measure its main object</h2>
-      <div class="sub">The trained model and open-world YOLOE both propose a main object. A frozen confidence-and-geometry gate selects between them, then SAM2 sharpens an agreeing object box. Click correction remains available for ambiguity. Change distance afterward without rerunning inference.</div></div>
-      <span class="model-pill">VALIDATED DUAL-PROPOSAL</span></div>
+      <div class="sub">The trained model, open-world YOLOE, and validated everyday-object model propose a main object. Frozen conservative gates select the mask, then SAM2 sharpens an agreeing object box. Click correction remains available for ambiguity. Change distance afterward without rerunning inference.</div></div>
+      <span class="model-pill">VALIDATED THREE-SOURCE</span></div>
     <div class="measure-layout">
       <div><label id="dropZone" class="dropzone" for="uploadInput" data-testid="image-dropzone">
         <input id="uploadInput" class="file-input" type="file" accept="image/jpeg,image/png,image/webp" data-testid="image-upload">
@@ -263,7 +263,7 @@ function renderMeasurement(result){uploadedImageId=result.image_id;$('measuremen
   $('measurementImage').hidden=false;$('stageEmpty').hidden=true;$('downloadMeasurement').href=result.annotated_url;
   $('downloadMeasurement').download=result.filename.replace(/\.[^.]+$/,'')+'-measurement.jpg';$('downloadMeasurement').hidden=false;$('refineButton').disabled=!(uploadedImageId&&pointCorrectionAvailable);
   currentMaskAvailable=result.mask_pixel_count>0;$('approveButton').disabled=!(uploadedImageId&&currentMaskAvailable);
-  const source=result.model_source==='trained-yolo'?'trained YOLO':result.model_source==='yoloe-open-vocabulary-refinement'?'YOLOE open-vocabulary refinement':result.model_source==='sam2-box-refinement'?'SAM2 box refinement':result.model_source==='sam2-zero-shot-fallback'?'SAM2 zero-shot fallback':result.model_source==='sam2-point-prompt'||result.model_source==='sam2-point-selection'?'user-guided SAM2':result.model_source||'configured segmenter';
+  const source=result.model_source==='trained-yolo'?'trained YOLO':result.model_source==='yoloe-open-vocabulary-refinement'?'YOLOE open-vocabulary refinement':result.model_source==='coco-yolo26m-everyday-object'?'validated everyday-object model':result.model_source==='sam2-box-refinement'?'SAM2 box refinement':result.model_source==='sam2-zero-shot-fallback'?'SAM2 zero-shot fallback':result.model_source==='sam2-point-prompt'||result.model_source==='sam2-point-selection'?'user-guided SAM2':result.model_source||'configured segmenter';
   if(result.detected){$('measuredObject').textContent=result.class_name||'object';$('measuredConfidence').textContent=(result.confidence*100).toFixed(1)+'% model score · '+(result.quality_score*100).toFixed(1)+'% quality · '+source;
     $('measuredWidth').textContent=formatLength(result.estimated_width_mm);$('measuredWidthAlt').textContent=(result.estimated_width_mm/10).toFixed(2)+' cm';
     $('measuredHeight').textContent=formatLength(result.estimated_height_mm);$('measuredHeightAlt').textContent=(result.estimated_height_mm/10).toFixed(2)+' cm';
@@ -870,6 +870,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path("models/yoloe-26s-seg-pf.pt"),
     )
     parser.add_argument("--refinement-confidence", type=float, default=0.05)
+    parser.add_argument("--everyday-model", type=Path, default=Path("models/yolo26m-seg.pt"))
+    parser.add_argument(
+        "--everyday-selector",
+        type=Path,
+        default=Path("models/everyday-object-selector.json"),
+    )
+    parser.add_argument("--everyday-confidence", type=float, default=0.025)
+    parser.add_argument("--no-everyday-candidate", action="store_true")
     parser.add_argument("--minimum-primary-containment", type=float, default=0.8)
     parser.add_argument("--no-full-candidate-comparison", action="store_true")
     parser.add_argument("--minimum-competing-confidence-advantage", type=float, default=0.5)
@@ -897,6 +905,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit("--fallback-confidence must be between zero and one")
     if not 0.0 <= args.refinement_confidence <= 1.0:
         raise SystemExit("--refinement-confidence must be between zero and one")
+    if not 0.0 <= args.everyday_confidence <= 1.0:
+        raise SystemExit("--everyday-confidence must be between zero and one")
     if not 0.0 <= args.minimum_primary_containment <= 1.0:
         raise SystemExit("--minimum-primary-containment must be between zero and one")
     if not 0.0 <= args.minimum_competing_confidence_advantage <= 1.0:
@@ -921,6 +931,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         confidence_threshold=args.confidence,
         refinement_model_path=args.refinement_model,
         refinement_confidence_threshold=args.refinement_confidence,
+        everyday_candidate_enabled=not args.no_everyday_candidate,
+        everyday_model_path=args.everyday_model,
+        everyday_selector_path=args.everyday_selector,
+        everyday_confidence_threshold=args.everyday_confidence,
         minimum_primary_containment=args.minimum_primary_containment,
         always_compare_refinement=not args.no_full_candidate_comparison,
         minimum_competing_confidence_advantage=(args.minimum_competing_confidence_advantage),

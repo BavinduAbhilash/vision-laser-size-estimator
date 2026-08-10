@@ -21,6 +21,11 @@ segmentation:
   refinement_model_path: models/yoloe-26s-seg-pf.pt
   refinement_confidence_threshold: 0.05
   refinement_image_size: 640
+  everyday_candidate_enabled: true
+  everyday_model_path: models/yolo26m-seg.pt
+  everyday_selector_path: models/everyday-object-selector.json
+  everyday_confidence_threshold: 0.025
+  everyday_image_size: 640
   minimum_primary_containment: 0.8
   minimum_fallback_expansion: 1.15
   maximum_fallback_expansion: 20.0

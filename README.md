@@ -40,10 +40,13 @@ flowchart LR
     Sync --> Undistort[Calibration and undistortion]
     Undistort --> Trained[Trained YOLO]
     Undistort --> YOLOE[Prompt-free YOLOE]
-    Trained --> CandidateGate{Frozen candidate-selection gate}
+    Undistort --> Everyday[COCO YOLO26m everyday-object model]
+    Trained --> CandidateGate{Frozen YOLO/YOLOE gate}
     YOLOE --> CandidateGate
-    CandidateGate --> Proposal[Object proposal]
-    Proposal --> SAMBox[SAM2 box refinement]
+    CandidateGate --> Proposal[Current object proposal]
+    Proposal --> EverydayGate{Frozen conservative selector}
+    Everyday --> EverydayGate
+    EverydayGate --> SAMBox[SAM2 box refinement]
     SAMBox --> Agreement{Agreement and area gate}
     Agreement --> Segmenter[Selected object mask]
     UserClick[Optional user click] --> SAMPoint[SAM2 point correction]
@@ -235,6 +238,11 @@ segmentation:
   refinement_model_path: models/yoloe-26s-seg-pf.pt
   refinement_confidence_threshold: 0.05
   refinement_image_size: 640
+  everyday_candidate_enabled: true
+  everyday_model_path: models/yolo26m-seg.pt
+  everyday_selector_path: models/everyday-object-selector.json
+  everyday_confidence_threshold: 0.025
+  everyday_image_size: 640
   minimum_primary_containment: 0.8
   minimum_fallback_expansion: 1.15
   maximum_fallback_expansion: 20.0
@@ -251,19 +259,23 @@ segmentation:
   device: "0"
 ```
 
-The trained YOLO and prompt-free YOLOE models both run for every image. YOLO uses the
-benchmark-selected largest-mask policy; YOLOE uses a saliency score that penalizes tiny fragments
+The trained YOLO, prompt-free YOLOE, and COCO-pretrained YOLO26m models run for every image. YOLO
+uses the benchmark-selected largest-mask policy; YOLOE uses a saliency score that penalizes tiny fragments
 and full-frame wall/floor masks. A frozen selection gate keeps the original containment rule for a
 weak primary mask and can also accept a competing YOLOE mask when its confidence advantage is at
 least 0.50, its geometry quality is no more than 0.10 lower, and its area is at most 3x the custom
-proposal. Those thresholds improved validation and two independently seeded test samples without
-using either test sample for tuning. SAM2 then receives the selected proposal's bounding box and
+proposal. A portable validation-trained selector then considers the YOLO26m everyday-object mask.
+It can replace the current proposal only when it predicts a positive IoU gain and the masks agree
+by at least 55%. This final rule passed validation, two development seeds, and a separate 100-image
+holdout that excluded every previously evaluated test image. SAM2 then receives the selected
+proposal's bounding box and
 sharpens its boundary. That result is accepted only when mask agreement is at least 50% and its
 area is 0.85x to 1.20x the proposal. SAM2 also provides the user-guided
 **Correct mask** click. A tentative low-quality outline remains visible in both upload and camera
 workflows, but physical size is withheld below `mask.minimum_measurement_quality`. Model provenance
 is shown in the UI, so upstream refinement is never
-presented as output from the custom-trained model. Use `backend: yolo` to disable refinement or
+presented as output from the custom-trained model. Set `everyday_candidate_enabled: false` to
+disable the third proposal, use `backend: yolo` to disable all refinement, or
 `box_refinement_enabled: false` to skip automatic SAM2 sharpening. The application does not
 download weights automatically and reports a direct error when a configured file or optional
 package is missing.
@@ -376,8 +388,9 @@ Use `--device cpu` on a computer without a compatible NVIDIA GPU. The dashboard 
 and port 8765; every setting can be overridden with `--help`.
 
 At the top of the UI, drop or select any decodable JPEG, PNG, or WebP image, including an image
-exported by WhatsApp. The custom model and YOLOE provide competing main-object proposals, and the
-frozen confidence-and-geometry gate selects between them. SAM2 sharpens the accepted proposal from
+exported by WhatsApp. The custom model, YOLOE, and validated everyday-object model provide
+competing main-object proposals. Frozen conservative gates choose between them, and SAM2 sharpens
+the accepted proposal from
 its bounding box when the two masks agree. If the intended object is ambiguous,
 choose **Correct mask** and click inside it; the click selects the strongest complete SAM2
 candidate containing that point. Enter or slide the separate external distance from 0.01 to 10.00
@@ -456,13 +469,24 @@ The complete reproducible reports, including seed and sampled image IDs, are sto
 `models/sam2-box-refinement-test100.benchmark.json`, and
 `models/sam2-box-refinement-test100-seed2027.benchmark.json`.
 
+The accepted everyday-object addition uses the official COCO-pretrained YOLO26m segmentation
+checkpoint and a portable 132-feature ridge selector. With the rule frozen at predicted IoU gain
+greater than zero and at least 55% agreement, proposal-only mean IoU improved from 0.5555 to 0.5601
+on a new 100-image final holdout; IoU50 remained 60% and IoU75 remained 52%. The production classes
+matched all 100 offline selector decisions exactly. With the existing SAM2 refinement enabled, mean
+IoU changed from 0.5777 to 0.5778 while IoU50 remained 60% and IoU75 remained 56%. The accepted
+artifact, hashes, splits, and exact values are recorded in
+`models/everyday-object-selector.benchmark.json`.
+
 An additional candidate-recall study evaluated every raw custom-YOLO and YOLOE mask rather than
 only each model's default selection. On the seeded 100-image validation sample, at least one raw
 candidate reached IoU 0.50 in 95% of images, but the deployed observable selector reached 62%.
 This identifies candidate ranking—not candidate generation—as the main remaining bottleneck.
 Geometry, CLIP semantics, and BiRefNet foreground agreement were evaluated with image-grouped
-cross-validation. None passed the frozen validation and held-out acceptance gates, so no rejected
-ranker was installed in the runtime. Aggregate results and exact upstream revisions are recorded
+cross-validation. Those alternatives failed the frozen validation and held-out acceptance gates,
+so none of their rejected rankers or checkpoints was installed. Only the later validated YOLO26m
+selector described above was added to the runtime. Aggregate results and exact upstream revisions
+are recorded
 in `models/main-object-candidate-research.json`.
 
 Microsoft Florence-2 semantic boxes were also tested as candidate guidance. A conservative rule
@@ -502,8 +526,8 @@ is also not the same thing as measured accuracy.
 #### Measure one image with an injected distance
 
 Until the physical laser is connected, inject its reading explicitly. The hybrid segmenter applies
-the same frozen dual-proposal selection as the UI, and the projection layer covers the mask with a
-regular physical grid whose pixel cells become smaller as distance increases:
+the same frozen three-source proposal selection as the UI, and the projection layer covers the
+mask with a regular physical grid whose pixel cells become smaller as distance increases:
 
 ```powershell
 py -m uv run python scripts/measure_image.py path/to/photo.jpg --distance-m 0.75 --model models/yolo-seg.pt --device 0

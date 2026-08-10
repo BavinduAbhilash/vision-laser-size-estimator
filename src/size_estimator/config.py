@@ -36,6 +36,11 @@ class SegmentationConfig(BaseModel):
     refinement_model_path: Path = Path("models/yoloe-26s-seg-pf.pt")
     refinement_confidence_threshold: float = Field(default=0.05, ge=0.0, le=1.0)
     refinement_image_size: int = Field(default=640, gt=0)
+    everyday_candidate_enabled: bool = True
+    everyday_model_path: Path = Path("models/yolo26m-seg.pt")
+    everyday_selector_path: Path = Path("models/everyday-object-selector.json")
+    everyday_confidence_threshold: float = Field(default=0.025, ge=0.0, le=1.0)
+    everyday_image_size: int = Field(default=640, gt=0)
     minimum_primary_containment: float = Field(default=0.8, ge=0.0, le=1.0)
     minimum_fallback_expansion: float = Field(default=1.15, gt=0.0)
     maximum_fallback_expansion: float = Field(default=20.0, gt=0.0)

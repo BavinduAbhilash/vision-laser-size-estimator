@@ -20,6 +20,7 @@ from size_estimator.domain.models import CameraIntrinsics, UInt8Image
 from size_estimator.geometry.projection import physical_cell_size_to_pixels
 from size_estimator.pipeline.mask_measurement import measure_segmented_mask
 from size_estimator.training.openimages import largest_yolo_polygon
+from size_estimator.vision.candidate_selector import LinearCandidateSelector
 from size_estimator.vision.hybrid_segmenter import HybridSegmenter
 from size_estimator.vision.mask_processing import clean_binary_mask, largest_component
 from size_estimator.vision.sam2_segmenter import Sam2Segmenter
@@ -69,6 +70,10 @@ class ImageMeasurementService:
         confidence_threshold: float = 0.15,
         refinement_model_path: Path = Path("models/yoloe-26s-seg-pf.pt"),
         refinement_confidence_threshold: float = 0.05,
+        everyday_candidate_enabled: bool = True,
+        everyday_model_path: Path = Path("models/yolo26m-seg.pt"),
+        everyday_selector_path: Path = Path("models/everyday-object-selector.json"),
+        everyday_confidence_threshold: float = 0.025,
         minimum_primary_containment: float = 0.8,
         always_compare_refinement: bool = True,
         minimum_competing_confidence_advantage: float = 0.5,
@@ -96,6 +101,8 @@ class ImageMeasurementService:
             raise ValueError("fallback_confidence_threshold must be between zero and one")
         if not 0.0 <= refinement_confidence_threshold <= 1.0:
             raise ValueError("refinement_confidence_threshold must be between zero and one")
+        if not 0.0 <= everyday_confidence_threshold <= 1.0:
+            raise ValueError("everyday_confidence_threshold must be between zero and one")
         if not 0.0 <= minimum_primary_containment <= 1.0:
             raise ValueError("minimum_primary_containment must be between zero and one")
         if not 0.0 <= minimum_competing_confidence_advantage <= 1.0:
@@ -121,6 +128,10 @@ class ImageMeasurementService:
         self.confidence_threshold = confidence_threshold
         self.refinement_model_path = refinement_model_path
         self.refinement_confidence_threshold = refinement_confidence_threshold
+        self.everyday_candidate_enabled = everyday_candidate_enabled
+        self.everyday_model_path = everyday_model_path
+        self.everyday_selector_path = everyday_selector_path
+        self.everyday_confidence_threshold = everyday_confidence_threshold
         self.minimum_primary_containment = minimum_primary_containment
         self.always_compare_refinement = always_compare_refinement
         self.minimum_competing_confidence_advantage = minimum_competing_confidence_advantage
@@ -157,6 +168,11 @@ class ImageMeasurementService:
                 else None
             )
             if refinement_model_path.is_file():
+                everyday_available = (
+                    everyday_candidate_enabled
+                    and everyday_model_path.is_file()
+                    and everyday_selector_path.is_file()
+                )
                 self._segmenter = HybridSegmenter(
                     primary,
                     YoloSegmenter(
@@ -169,6 +185,25 @@ class ImageMeasurementService:
                     ),
                     point_corrector=point_corrector,
                     automatic_refiner=(point_corrector if box_refinement_enabled else None),
+                    everyday_candidate=(
+                        YoloSegmenter(
+                            everyday_model_path,
+                            everyday_confidence_threshold,
+                            device,
+                            image_size=640,
+                            selection_policy="largest",
+                            model_source="coco-yolo26m-everyday-object",
+                            end_to_end=False,
+                            retina_masks=True,
+                        )
+                        if everyday_available
+                        else None
+                    ),
+                    candidate_selector=(
+                        LinearCandidateSelector(everyday_selector_path)
+                        if everyday_available
+                        else None
+                    ),
                     minimum_accepted_quality=0.0,
                     minimum_primary_containment=minimum_primary_containment,
                     always_compare_fallback=always_compare_refinement,
@@ -207,14 +242,33 @@ class ImageMeasurementService:
     def describe(self) -> dict[str, Any]:
         model_available = self._provided_segmenter or self.model_path.is_file()
         calibration = self._base_intrinsics
+        everyday_candidate_available = (
+            self.everyday_candidate_enabled
+            and self.everyday_model_path.is_file()
+            and self.everyday_selector_path.is_file()
+        )
         box_refinement_available = (
             self.box_refinement_enabled and self.fallback_model_path.is_file()
         )
+        if everyday_candidate_available:
+            proposal_message = "Three-source everyday-object masking is ready"
+        else:
+            proposal_message = "Trained YOLO and YOLOE dual-proposal comparison are ready"
+        if box_refinement_available:
+            proposal_message += (
+                " with automatic SAM2 box refinement and separate SAM2 click correction."
+            )
+        else:
+            proposal_message += " with separate SAM2 click correction."
         return {
             "ready": model_available,
             "model": str(self.model_path),
             "refinement_model": str(self.refinement_model_path),
             "refinement_available": self.refinement_model_path.is_file(),
+            "everyday_candidate_enabled": self.everyday_candidate_enabled,
+            "everyday_model": str(self.everyday_model_path),
+            "everyday_selector": str(self.everyday_selector_path),
+            "everyday_candidate_available": everyday_candidate_available,
             "minimum_primary_containment": self.minimum_primary_containment,
             "always_compare_refinement": self.always_compare_refinement,
             "minimum_competing_confidence_advantage": (self.minimum_competing_confidence_advantage),
@@ -249,15 +303,7 @@ class ImageMeasurementService:
             },
             "message": (
                 (
-                    (
-                        "Trained YOLO and YOLOE dual-proposal comparison are ready with "
-                        "automatic SAM2 box refinement and separate SAM2 click correction."
-                        if box_refinement_available
-                        else (
-                            "Trained YOLO and YOLOE dual-proposal comparison are ready with "
-                            "separate SAM2 click correction."
-                        )
-                    )
+                    proposal_message
                     if self.refinement_model_path.is_file() and self.fallback_model_path.is_file()
                     else (
                         "Trained YOLO is ready; one or more optional refinement models "
