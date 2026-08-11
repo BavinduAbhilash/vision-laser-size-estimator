@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime
 from typing import cast
 
 import cv2
@@ -12,18 +11,14 @@ from size_estimator.config import MaskConfig, QuadtreeConfig, SerialConfig
 from size_estimator.domain.interfaces import CameraSource, DistanceSensor, ObjectSegmenter
 from size_estimator.domain.models import (
     CameraIntrinsics,
-    MeasurementResult,
     PipelineFrameResult,
     SegmentationResult,
     UInt8Image,
 )
-from size_estimator.geometry.projection import mask_area_to_mm2, physical_cell_size_to_pixels
-from size_estimator.geometry.quadtree import (
-    QuadtreeOptions,
-    build_quadtree,
-    weighted_cell_pixel_area,
+from size_estimator.pipeline.mask_measurement import (
+    invalid_measurement,
+    measure_segmented_mask,
 )
-from size_estimator.geometry.size_estimator import EmptyMaskError, measure_mask
 from size_estimator.vision.mask_processing import clean_binary_mask, largest_component
 from size_estimator.visualization.overlay import draw_measurement_overlay
 
@@ -66,12 +61,13 @@ class MeasurementPipeline:
         sample = self._synchronizer.acquire()
         frame = sample.frame
         distance = sample.distance
+        intrinsics = self._intrinsics.scaled_to(frame.shape[1], frame.shape[0])
         undistorted = cast(
             UInt8Image,
             cv2.undistort(
                 frame,
-                self._intrinsics.camera_matrix,
-                self._intrinsics.distortion_array,
+                intrinsics.camera_matrix,
+                intrinsics.distortion_array,
             ),
         )
 
@@ -87,7 +83,7 @@ class MeasurementPipeline:
         if not distance_is_valid:
             empty = np.zeros(undistorted.shape[:2], dtype=np.uint8)
             segmentation = SegmentationResult(mask=empty, confidence=0.0)
-            measurement = self._invalid_measurement(
+            measurement = invalid_measurement(
                 distance_mm=distance_mm,
                 confidence=0.0,
                 warnings=(*distance.warnings, "Distance is stale or outside the configured range."),
@@ -115,48 +111,9 @@ class MeasurementPipeline:
             confidence=raw_segmentation.confidence,
             class_id=raw_segmentation.class_id,
             class_name=raw_segmentation.class_name,
-        )
-
-        try:
-            mask_measurement = measure_mask(mask, distance_mm, self._intrinsics)
-        except EmptyMaskError:
-            measurement = self._invalid_measurement(
-                distance_mm=distance_mm,
-                confidence=segmentation.confidence,
-                warnings=("No object was present in the segmentation mask.",),
-            )
-            annotated = draw_measurement_overlay(undistorted, mask, measurement)
-            return PipelineFrameResult(
-                source_frame=frame,
-                undistorted_frame=undistorted,
-                annotated_frame=annotated,
-                distance=distance,
-                segmentation=segmentation,
-                measurement=measurement,
-            )
-
-        minimum_width, minimum_height = physical_cell_size_to_pixels(
-            self._quadtree_config.target_cell_size_mm,
-            distance_mm,
-            self._intrinsics,
-            self._quadtree_config.min_pixel_cell_size,
-            self._quadtree_config.max_pixel_cell_size,
-        )
-        cells = build_quadtree(
-            mask,
-            QuadtreeOptions(
-                minimum_cell_width=minimum_width,
-                minimum_cell_height=minimum_height,
-                maximum_depth=self._quadtree_config.maximum_depth,
-                outside_threshold=self._quadtree_config.outside_threshold,
-                inside_threshold=self._quadtree_config.inside_threshold,
-            ),
-        )
-        quadtree_area = mask_area_to_mm2(
-            weighted_cell_pixel_area(cells),
-            distance_mm,
-            self._intrinsics.fx,
-            self._intrinsics.fy,
+            model_source=raw_segmentation.model_source,
+            quality_score=raw_segmentation.quality_score,
+            selection_reason=raw_segmentation.selection_reason,
         )
 
         warnings = list(distance.warnings)
@@ -164,25 +121,31 @@ class MeasurementPipeline:
             frame.shape[1] != self._intrinsics.image_width
             or frame.shape[0] != self._intrinsics.image_height
         ):
-            warnings.append("Frame dimensions differ from the calibration image dimensions.")
-        relative_area_error = (
-            abs(quadtree_area - mask_measurement.area_mm2) / mask_measurement.area_mm2
-        )
-        if relative_area_error > 0.1:
-            warnings.append("Quadtree area differs from mask area by more than 10 percent.")
-
-        measurement = MeasurementResult(
-            timestamp=datetime.now(UTC),
-            distance_mm=distance_mm,
-            estimated_width_mm=mask_measurement.width_mm,
-            estimated_height_mm=mask_measurement.height_mm,
-            visible_area_mm2=mask_measurement.area_mm2,
-            quadtree_area_mm2=quadtree_area,
-            mask_pixel_count=mask_measurement.pixel_count,
-            segmentation_confidence=segmentation.confidence,
-            accepted_quadtree_cells=cells,
+            warnings.append("Camera intrinsics were scaled to the input image dimensions.")
+            calibrated_aspect = self._intrinsics.image_width / self._intrinsics.image_height
+            frame_aspect = frame.shape[1] / frame.shape[0]
+            if abs(frame_aspect - calibrated_aspect) / calibrated_aspect > 0.01:
+                warnings.append(
+                    "Input aspect ratio differs from calibration; physical dimensions "
+                    "are unreliable."
+                )
+        measurement_mask = mask
+        if (
+            segmentation.model_source != "unknown"
+            and segmentation.quality_score < self._mask_config.minimum_measurement_quality
+        ):
+            measurement_mask = np.zeros_like(mask)
+            warnings.append(
+                "Object outline is shown, but physical measurement was withheld because "
+                "mask quality is below the configured quality gate threshold."
+            )
+        measurement = measure_segmented_mask(
+            measurement_mask,
+            distance_mm,
+            segmentation.confidence,
+            intrinsics,
+            self._quadtree_config,
             warnings=tuple(warnings),
-            is_valid=True,
         )
         annotated = draw_measurement_overlay(undistorted, mask, measurement)
         return PipelineFrameResult(
@@ -192,24 +155,4 @@ class MeasurementPipeline:
             distance=distance,
             segmentation=segmentation,
             measurement=measurement,
-        )
-
-    @staticmethod
-    def _invalid_measurement(
-        distance_mm: float,
-        confidence: float,
-        warnings: tuple[str, ...],
-    ) -> MeasurementResult:
-        return MeasurementResult(
-            timestamp=datetime.now(UTC),
-            distance_mm=distance_mm,
-            estimated_width_mm=0.0,
-            estimated_height_mm=0.0,
-            visible_area_mm2=0.0,
-            quadtree_area_mm2=0.0,
-            mask_pixel_count=0,
-            segmentation_confidence=confidence,
-            accepted_quadtree_cells=(),
-            warnings=warnings,
-            is_valid=False,
         )

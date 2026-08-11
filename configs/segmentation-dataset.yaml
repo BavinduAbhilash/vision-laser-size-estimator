@@ -1,0 +1,8 @@
+# Paths are resolved relative to this YAML file.
+path: ../data/segmentation
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: measured_object

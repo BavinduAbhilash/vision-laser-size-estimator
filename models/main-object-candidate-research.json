@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "purpose": "Reproducible aggregate evidence for category-agnostic main-object candidate ranking",
+  "dataset": {
+    "source": "Open Images V7 segmentation polygons",
+    "selection_seed": 2026,
+    "metric": "binary mask intersection-over-union against the largest labeled object",
+    "training_images": 1000,
+    "validation_images": 100,
+    "heldout_test_images_per_seed": 100
+  },
+  "proposal_baseline": {
+    "training": {
+      "mean_iou": 0.6119108703195458,
+      "iou50_rate": 0.68,
+      "iou75_rate": 0.601
+    },
+    "validation": {
+      "mean_iou": 0.5574254366816096,
+      "iou50_rate": 0.62,
+      "iou75_rate": 0.54
+    }
+  },
+  "raw_candidate_oracle": {
+    "description": "Diagnostic upper bound that chooses the highest-IoU raw YOLO or YOLOE mask using the label; it is not deployable accuracy.",
+    "training": {
+      "mean_iou": 0.8343532611891059,
+      "iou50_rate": 0.937,
+      "iou75_rate": 0.834
+    },
+    "validation": {
+      "mean_iou": 0.8286843844710409,
+      "iou50_rate": 0.95,
+      "iou75_rate": 0.81
+    }
+  },
+  "birefnet_candidate": {
+    "model_id": "ZhengPeng7/BiRefNet_512x512",
+    "model_revision": "678c37f9158280a2b3000b566ecd12bfbfd1a09c",
+    "image_size": 512,
+    "threshold": 0.25,
+    "mask_policy": "largest-component",
+    "validation": {
+      "mean_iou": 0.4977066575175295,
+      "iou50_rate": 0.48,
+      "iou75_rate": 0.42
+    }
+  },
+  "birefnet_selector": {
+    "validation": {
+      "current_mean_iou": 0.5574254366816096,
+      "selected_mean_iou": 0.570763839261254,
+      "current_iou50_rate": 0.62,
+      "selected_iou50_rate": 0.62,
+      "candidate_rate": 0.07
+    },
+    "heldout_test_seed_2026": {
+      "current_mean_iou": 0.47247276968773455,
+      "selected_mean_iou": 0.4596820003105456,
+      "current_iou50_rate": 0.53,
+      "selected_iou50_rate": 0.51,
+      "accepted": false
+    },
+    "heldout_test_seed_2027": {
+      "current_mean_iou": 0.541771612129653,
+      "selected_mean_iou": 0.5400772455244346,
+      "current_iou50_rate": 0.6,
+      "selected_iou50_rate": 0.6,
+      "accepted": false
+    }
+  },
+  "raw_candidate_rankers": {
+    "geometry_only": {
+      "validation_at_training_threshold_mean_iou": 0.5423846772563615,
+      "accepted_for_heldout_evaluation": false
+    },
+    "geometry_plus_birefnet_agreement": {
+      "validation_at_training_threshold_mean_iou": 0.5448736247269163,
+      "accepted_for_heldout_evaluation": false
+    }
+  },
+  "continued_fine_tune": {
+    "base_checkpoint_sha256": "1d23c94542b3ceacee821a166f7360b089d16673d2f57bf3585ed07afedfb9a5",
+    "candidate_checkpoint_sha256": "1ee3ec44119e6f6f1d74b235f2a322b2fd6a03b70c85190a1e338702f7b7105f",
+    "training": {
+      "epochs": 6,
+      "best_epoch": 2,
+      "training_images": 8006,
+      "validation_images": 1026,
+      "initial_learning_rate": 0.0001,
+      "final_learning_rate_factor": 0.5,
+      "mosaic_disabled": true,
+      "best_validation_mask_precision": 0.58828,
+      "best_validation_mask_recall": 0.44384,
+      "best_validation_mask_map50": 0.46799,
+      "best_validation_mask_map50_95": 0.33815
+    },
+    "single_model_validation_200": {
+      "current_best_mean_iou": 0.5056213698110711,
+      "current_best_iou50_rate": 0.54,
+      "candidate_best_mean_iou": 0.5130275540188366,
+      "candidate_best_iou50_rate": 0.555,
+      "candidate_best_confidence": 0.1
+    },
+    "dual_proposal_validation_100": {
+      "current_confidence_0_15": {
+        "mean_iou": 0.5574254366816096,
+        "iou50_rate": 0.62
+      },
+      "candidate_confidence_0_15": {
+        "mean_iou": 0.5360057929607371,
+        "iou50_rate": 0.59
+      },
+      "candidate_confidence_0_10": {
+        "mean_iou": 0.5491170023424095,
+        "iou50_rate": 0.6
+      }
+    },
+    "heldout_test_968": {
+      "current_mask_precision": 0.5543990634001156,
+      "candidate_mask_precision": 0.5493431798363685,
+      "current_mask_recall": 0.41817155756207675,
+      "candidate_mask_recall": 0.41756375424457876,
+      "current_mask_map50": 0.43846807107929475,
+      "candidate_mask_map50": 0.4358785396276871,
+      "current_mask_map50_95": 0.3031541869849047,
+      "candidate_mask_map50_95": 0.30042055894991415
+    },
+    "accepted": false
+  },
+  "florence_guidance": {
+    "model_id": "microsoft/Florence-2-base-ft",
+    "model_revision": "f6c1a25888ffc1d945ee8a1a77ac833c7303d46e",
+    "tasks": [
+      "<OD>",
+      "<DENSE_REGION_CAPTION>"
+    ],
+    "frozen_rule": {
+      "guide": "largest object-detection box",
+      "candidate_score": "fraction of candidate mask contained by guide box",
+      "minimum_advantage_over_current": 0.2
+    },
+    "validation_100": {
+      "current_mean_iou": 0.5574254366816096,
+      "selected_mean_iou": 0.5628440668719916,
+      "current_iou50_rate": 0.62,
+      "selected_iou50_rate": 0.63,
+      "replacements": 15
+    },
+    "heldout_test_seed_2026": {
+      "current_mean_iou": 0.47247276968773455,
+      "selected_mean_iou": 0.43744479609441783,
+      "current_iou50_rate": 0.53,
+      "selected_iou50_rate": 0.48,
+      "replacements": 16,
+      "accepted": false
+    },
+    "heldout_test_seed_2027": {
+      "evaluated": false,
+      "reason": "The frozen rule had already failed the first held-out acceptance gate."
+    },
+    "accepted": false
+  },
+  "coco_yolo26m_everyday_candidate": {
+    "checkpoint_sha256": "16b636f04e8fb6a325b3370f22dc5e5535ff473e384f4d041fd28d788f6ee9f5",
+    "selector_sha256": "b889897a4946e7b53948178e9b81ce0e13c400a9d8455576559b703786c03710",
+    "frozen_gate": {
+      "predicted_iou_delta_greater_than": 0.0,
+      "minimum_current_candidate_mask_iou": 0.55
+    },
+    "disjoint_final_holdout_100": {
+      "current_mean_iou": 0.5554751345140067,
+      "selected_mean_iou": 0.5601482942827194,
+      "current_iou50_rate": 0.6,
+      "selected_iou50_rate": 0.6,
+      "current_iou75_rate": 0.52,
+      "selected_iou75_rate": 0.52
+    },
+    "accepted": true
+  },
+  "conclusion": "The continued custom-model fine-tune, BiRefNet, raw-candidate rankers, and Florence guidance did not generalize and remain excluded. A conservative selector for a complementary COCO-pretrained YOLO26m proposal passed validation, two development seeds, and a disjoint 100-image final holdout, so only that validated candidate path is enabled. These results do not establish 99% accuracy on arbitrary images."
+}

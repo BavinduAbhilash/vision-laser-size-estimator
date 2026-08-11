@@ -18,7 +18,10 @@ from size_estimator.domain.models import CameraIntrinsics, PipelineFrameResult
 from size_estimator.pipeline.measurement_pipeline import MeasurementPipeline
 from size_estimator.simulation.simulated_camera import SimulatedCameraSource
 from size_estimator.simulation.world import SimulationWorld
+from size_estimator.vision.candidate_selector import LinearCandidateSelector
+from size_estimator.vision.hybrid_segmenter import HybridSegmenter
 from size_estimator.vision.mock_segmenter import MockSegmenter
+from size_estimator.vision.sam2_segmenter import Sam2Segmenter
 from size_estimator.vision.yolo_segmenter import YoloSegmenter
 
 LOGGER = logging.getLogger(__name__)
@@ -63,10 +66,92 @@ def create_distance_sensor(config: AppConfig) -> DistanceSensor:
 def create_segmenter(config: AppConfig) -> ObjectSegmenter:
     if config.segmentation.backend == "mock":
         return MockSegmenter()
-    return YoloSegmenter(
+    primary = YoloSegmenter(
         model_path=config.segmentation.model_path,
         confidence_threshold=config.segmentation.confidence_threshold,
         device=config.segmentation.device,
+        image_size=config.segmentation.image_size,
+        selection_policy="largest",
+    )
+    if config.segmentation.backend == "yolo":
+        return primary
+    point_corrector = (
+        Sam2Segmenter(
+            model_path=config.segmentation.fallback_model_path,
+            confidence_threshold=config.segmentation.fallback_confidence_threshold,
+            device=config.segmentation.device,
+            selection_policy="salient",
+        )
+        if config.segmentation.fallback_model_path.is_file()
+        else None
+    )
+    everyday_candidate: ObjectSegmenter | None = None
+    candidate_selector: LinearCandidateSelector | None = None
+    if (
+        config.segmentation.everyday_candidate_enabled
+        and config.segmentation.everyday_model_path.is_file()
+        and config.segmentation.everyday_selector_path.is_file()
+    ):
+        everyday_candidate = YoloSegmenter(
+            model_path=config.segmentation.everyday_model_path,
+            confidence_threshold=config.segmentation.everyday_confidence_threshold,
+            device=config.segmentation.device,
+            image_size=config.segmentation.everyday_image_size,
+            selection_policy="largest",
+            model_source="coco-yolo26m-everyday-object",
+            end_to_end=False,
+            retina_masks=True,
+        )
+        candidate_selector = LinearCandidateSelector(
+            config.segmentation.everyday_selector_path
+        )
+    if config.segmentation.refinement_model_path.is_file():
+        return HybridSegmenter(
+            primary,
+            YoloSegmenter(
+                model_path=config.segmentation.refinement_model_path,
+                confidence_threshold=config.segmentation.refinement_confidence_threshold,
+                device=config.segmentation.device,
+                image_size=config.segmentation.refinement_image_size,
+                selection_policy="salient",
+                model_source="yoloe-open-vocabulary-refinement",
+            ),
+            point_corrector=point_corrector,
+            automatic_refiner=(
+                point_corrector if config.segmentation.box_refinement_enabled else None
+            ),
+            everyday_candidate=everyday_candidate,
+            candidate_selector=candidate_selector,
+            minimum_primary_containment=config.segmentation.minimum_primary_containment,
+            minimum_expansion=config.segmentation.minimum_fallback_expansion,
+            maximum_expansion=config.segmentation.maximum_fallback_expansion,
+            always_compare_fallback=config.segmentation.always_compare_fallback,
+            minimum_competing_confidence_advantage=(
+                config.segmentation.minimum_competing_confidence_advantage
+            ),
+            maximum_competing_quality_deficit=(
+                config.segmentation.maximum_competing_quality_deficit
+            ),
+            maximum_competing_area_ratio=config.segmentation.maximum_competing_area_ratio,
+            minimum_refinement_agreement=(config.segmentation.minimum_box_refinement_agreement),
+            minimum_refinement_area_ratio=(config.segmentation.minimum_box_refinement_area_ratio),
+            maximum_refinement_area_ratio=(config.segmentation.maximum_box_refinement_area_ratio),
+            minimum_accepted_quality=0.0,
+        )
+    if point_corrector is not None:
+        return HybridSegmenter(
+            primary,
+            point_corrector,
+            automatic_refiner=(
+                point_corrector if config.segmentation.box_refinement_enabled else None
+            ),
+            minimum_refinement_agreement=(config.segmentation.minimum_box_refinement_agreement),
+            minimum_refinement_area_ratio=(config.segmentation.minimum_box_refinement_area_ratio),
+            maximum_refinement_area_ratio=(config.segmentation.maximum_box_refinement_area_ratio),
+            minimum_accepted_quality=0.0,
+        )
+    raise FileNotFoundError(
+        "Hybrid segmentation requires a local refinement or fallback checkpoint."
     )
 
 
@@ -138,7 +223,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     result = run_once(config)
     measurement = result.measurement
     print(f"Valid: {measurement.is_valid}")
-    print(f"Distance: {measurement.distance_mm:.2f} mm")
+    print(f"Distance: {measurement.distance_mm / 1000.0:.3f} m")
     print(f"Width: {measurement.estimated_width_mm:.2f} mm")
     print(f"Height: {measurement.estimated_height_mm:.2f} mm")
     print(f"Visible mask area: {measurement.visible_area_mm2:.2f} mm^2")

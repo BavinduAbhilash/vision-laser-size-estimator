@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "purpose": "Frozen acceptance evidence for the third everyday-object proposal and portable selector",
+  "candidate_model": {
+    "path": "models/yolo26m-seg.pt",
+    "source": "https://github.com/ultralytics/assets/releases/tag/v8.4.0",
+    "sha256": "16b636f04e8fb6a325b3370f22dc5e5535ff473e384f4d041fd28d788f6ee9f5",
+    "image_size": 640,
+    "confidence_threshold": 0.025,
+    "selection_policy": "largest",
+    "end_to_end": false,
+    "retina_masks": true
+  },
+  "selector": {
+    "training_artifact_sha256": "612e7438dfef3612e27465b754b069cdda3fef4d3b19712d509140f166f5ced5",
+    "portable_path": "models/everyday-object-selector.json",
+    "portable_sha256": "b889897a4946e7b53948178e9b81ce0e13c400a9d8455576559b703786c03710",
+    "model": "StandardScaler plus ridge-linear-alpha100",
+    "feature_count": 132,
+    "decision_threshold": 0.0,
+    "minimum_candidate_agreement": 0.55
+  },
+  "dataset": {
+    "source": "Open Images V7 segmentation polygons",
+    "metric": "binary mask intersection-over-union against the largest labeled object",
+    "selector_training_images": 1000,
+    "validation_images": 100,
+    "development_test_images_per_seed": 100,
+    "final_holdout_images": 100,
+    "final_holdout_seed": 3031,
+    "final_holdout_excluded_all_previously_evaluated_test_images": true
+  },
+  "proposal_only": {
+    "validation": {
+      "current_mean_iou": 0.5574254366816096,
+      "selected_mean_iou": 0.563738928771098,
+      "current_iou50_rate": 0.62,
+      "selected_iou50_rate": 0.62,
+      "current_iou75_rate": 0.54,
+      "selected_iou75_rate": 0.55,
+      "candidate_rate": 0.34
+    },
+    "development_test_seed_2026": {
+      "current_mean_iou": 0.47247276968773455,
+      "selected_mean_iou": 0.486755441916557,
+      "current_iou50_rate": 0.53,
+      "selected_iou50_rate": 0.53,
+      "current_iou75_rate": 0.39,
+      "selected_iou75_rate": 0.43,
+      "candidate_rate": 0.3
+    },
+    "development_test_seed_2027": {
+      "current_mean_iou": 0.541771612129653,
+      "selected_mean_iou": 0.552244423618081,
+      "current_iou50_rate": 0.6,
+      "selected_iou50_rate": 0.6,
+      "current_iou75_rate": 0.5,
+      "selected_iou75_rate": 0.52,
+      "candidate_rate": 0.33
+    },
+    "disjoint_final_holdout_seed_3031": {
+      "current_mean_iou": 0.5554751345140067,
+      "selected_mean_iou": 0.5601482942827194,
+      "current_iou50_rate": 0.6,
+      "selected_iou50_rate": 0.6,
+      "current_iou75_rate": 0.52,
+      "selected_iou75_rate": 0.52,
+      "candidate_rate": 0.33
+    }
+  },
+  "production_runtime_parity": {
+    "sample_size": 100,
+    "selector_decisions_matching_offline_evaluation": 100,
+    "proposal_mean_iou": 0.5601482942827194,
+    "proposal_iou50_rate": 0.6,
+    "proposal_iou75_rate": 0.52
+  },
+  "complete_pipeline_with_sam2": {
+    "without_everyday_candidate": {
+      "mean_iou": 0.5776647406597802,
+      "iou50_rate": 0.6,
+      "iou75_rate": 0.56
+    },
+    "with_everyday_candidate": {
+      "mean_iou": 0.577788308928709,
+      "iou50_rate": 0.6,
+      "iou75_rate": 0.56
+    }
+  },
+  "accepted": true,
+  "claim_boundary": "Results apply to the documented labeled samples and do not establish universal or 99 percent accuracy."
+}

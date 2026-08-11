@@ -35,11 +35,11 @@ def draw_measurement_overlay(
         )
 
     lines = [
-        f"Distance: {measurement.distance_mm:.1f} mm",
+        f"Distance: {measurement.distance_mm / 1000.0:.3f} m",
         f"Width x height: {measurement.estimated_width_mm:.1f} x "
         f"{measurement.estimated_height_mm:.1f} mm",
         f"Mask area: {measurement.visible_area_mm2:.1f} mm^2",
-        f"Quadtree area: {measurement.quadtree_area_mm2:.1f} mm^2",
+        f"Cell area: {measurement.quadtree_area_mm2:.1f} mm^2",
         f"Cells: {len(measurement.accepted_quadtree_cells)}",
     ]
     if not measurement.is_valid:

@@ -18,14 +18,35 @@ segmentation:
   backend: mock
   model_path: models/yolo-seg.pt
   confidence_threshold: 0.5
+  refinement_model_path: models/yoloe-26s-seg-pf.pt
+  refinement_confidence_threshold: 0.05
+  refinement_image_size: 640
+  everyday_candidate_enabled: true
+  everyday_model_path: models/yolo26m-seg.pt
+  everyday_selector_path: models/everyday-object-selector.json
+  everyday_confidence_threshold: 0.025
+  everyday_image_size: 640
+  minimum_primary_containment: 0.8
+  minimum_fallback_expansion: 1.15
+  maximum_fallback_expansion: 20.0
+  always_compare_fallback: true
+  minimum_competing_confidence_advantage: 0.5
+  maximum_competing_quality_deficit: 0.1
+  maximum_competing_area_ratio: 3.0
+  fallback_model_path: models/sam2.1_t.pt
+  fallback_confidence_threshold: 0.8
+  box_refinement_enabled: true
+  minimum_box_refinement_agreement: 0.5
+  minimum_box_refinement_area_ratio: 0.85
+  maximum_box_refinement_area_ratio: 1.2
   device: cpu
 
 serial:
   port: null
   baud_rate: 115200
   timeout_seconds: 1.0
-  min_distance_mm: 50.0
-  max_distance_mm: 5000.0
+  min_distance_mm: 10.0
+  max_distance_mm: 10000.0
   median_window: 5
   stale_after_seconds: 2.0
 
@@ -36,8 +57,10 @@ mask:
   morphology_kernel_size: 5
   opening_iterations: 1
   closing_iterations: 1
+  minimum_measurement_quality: 0.25
 
 quadtree:
+  mode: grid
   target_cell_size_mm: 12.0
   min_pixel_cell_size: 3
   max_pixel_cell_size: 96

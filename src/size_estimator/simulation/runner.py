@@ -74,10 +74,16 @@ def run_hardware_simulation(
     )
 
     pipeline_open = False
+    observed_forced_disconnects = 0
     try:
         pipeline.open()
         pipeline_open = True
         for frame_index in range(simulation.frame_count):
+            observed_forced_disconnects = _reconnect_after_forced_disconnect(
+                sensor,
+                laser_server,
+                observed_forced_disconnects,
+            )
             frame_started = time.monotonic()
             try:
                 result = pipeline.process_frame()
@@ -133,6 +139,11 @@ def run_hardware_simulation(
                     )
                 )
 
+            observed_forced_disconnects = _reconnect_after_forced_disconnect(
+                sensor,
+                laser_server,
+                observed_forced_disconnects,
+            )
             elapsed = time.monotonic() - frame_started
             remaining = simulation.frame_interval_seconds - elapsed
             if remaining > 0.0:
@@ -159,6 +170,19 @@ def run_hardware_simulation(
     )
     report_path = _save_report(config, report)
     return report, report_path
+
+
+def _reconnect_after_forced_disconnect(
+    sensor: SerialDistanceSensor,
+    laser_server: LaserSerialSimulator,
+    observed_disconnects: int,
+) -> int:
+    forced_disconnects = laser_server.stats().forced_disconnects
+    if forced_disconnects <= observed_disconnects:
+        return observed_disconnects
+    sensor.close()
+    sensor.open()
+    return forced_disconnects
 
 
 def _save_simulation_frame(
