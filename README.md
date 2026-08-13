@@ -376,27 +376,21 @@ On Windows, double-click `start-demo.cmd` or run this one command from the repos
 ```
 
 The launcher installs the locked YOLO/CUDA dependencies, starts the UI at
-<http://127.0.0.1:8765>, and opens it in the default browser. The equivalent manual commands are:
+<http://127.0.0.1:3001>, and opens it in the default browser. The equivalent manual commands are:
 
 ```powershell
 py -m uv sync --extra yolo
 py -m uv run python scripts/training_dashboard.py --open-browser
 ```
 
-Use `--device cpu` on a computer without a compatible NVIDIA GPU. The dashboard defaults to
+Use `--device cpu` on a computer without a compatible NVIDIA GPU. The interface defaults to
 `models/yolo-seg.pt`, `configs/calibration.example.yaml`, the completed 30-epoch run directory,
-and port 8765; every setting can be overridden with `--help`.
+and port 3001; every setting can be overridden with `--help`.
 
-At the top of the UI, drop or select any decodable JPEG, PNG, or WebP image, including an image
-exported by WhatsApp. The custom model, YOLOE, and validated everyday-object model provide
-competing main-object proposals. Frozen conservative gates choose between them, and SAM2 sharpens
-the accepted proposal from
-its bounding box when the two masks agree. If the intended object is ambiguous,
-choose **Correct mask** and click inside it; the click selects the strongest complete SAM2
-candidate containing that point. Enter or slide the separate external distance from 0.01 to 10.00
-m and change the physical square side if needed. The annotated image, model source,
-confidence, geometry quality, width, height, visible area, projected square dimensions, and cell
-count update in the browser. Changing only distance reuses the detected mask instead of running
+Drop or select any decodable JPEG, PNG, WebP, or BMP image, including an image exported by
+WhatsApp. The focused interface shows the detected main-object mask and distance grid beside a
+distance control supporting 0.01 to 10.00 metres. Width, height, and visible-area estimates update
+as the distance changes. A distance-only change reuses the detected mask instead of running model
 inference again.
 
 After checking the outline, choose **Training**, **Validation**, or **Final test** and click
