@@ -23,6 +23,7 @@ from size_estimator.training.image_measurement import (
     ImageMeasurementError,
     ImageMeasurementService,
 )
+from size_estimator.training.measurement_ui import MEASUREMENT_UI_HTML
 
 MASK_MAP50 = "metrics/mAP50(M)"
 MASK_MAP5095 = "metrics/mAP50-95(M)"
@@ -38,7 +39,7 @@ RUN_IMAGE_PATTERNS = (
 )
 
 
-DASHBOARD_HTML = r"""<!doctype html>
+_LEGACY_DASHBOARD_HTML = r"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -324,6 +325,8 @@ async function refresh(){try{const r=await fetch('/api/status',{cache:'no-store'
   $('status').querySelector('span:last-child').textContent='Disconnected'}}['distanceSlider','focalInput','cellInput'].forEach(id=>$(id).addEventListener('input',drawProjection));
   configureMeasurement();refresh();drawProjection();setInterval(refresh,5000);addEventListener('resize',()=>{drawProjection();refresh()});
 </script></body></html>"""
+
+DASHBOARD_HTML = MEASUREMENT_UI_HTML
 
 
 def _finite_float(value: str | None) -> float | None:
@@ -844,7 +847,7 @@ def make_handler(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Serve image measurement controls and the live YOLO training dashboard"
+        description="Serve the local object image measurement interface"
     )
     parser.add_argument(
         "--run-directory",
@@ -853,7 +856,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--epochs", type=int, default=30)
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=3001)
     parser.add_argument("--preview-directory", type=Path, default=Path("data/outputs/live-model"))
     parser.add_argument("--dataset-directory", type=Path, default=Path("data/openimages-generic"))
     parser.add_argument("--model", type=Path, default=Path("models/yolo-seg.pt"))

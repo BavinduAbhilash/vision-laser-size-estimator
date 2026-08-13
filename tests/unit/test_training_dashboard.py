@@ -10,6 +10,7 @@ import pytest
 
 from size_estimator.training.dashboard import (
     DASHBOARD_HTML,
+    build_parser,
     build_training_status,
     list_run_images,
     read_dataset_sample,
@@ -19,14 +20,23 @@ from size_estimator.training.dashboard import (
 
 
 def test_dashboard_contains_interactive_upload_measurement_workspace() -> None:
+    assert 'data-testid="measurement-ui"' in DASHBOARD_HTML
     assert 'data-testid="image-upload"' in DASHBOARD_HTML
+    assert 'data-testid="replace-image"' in DASHBOARD_HTML
+    assert "Upload another image" in DASHBOARD_HTML
     assert 'data-testid="measurement-distance-input"' in DASHBOARD_HTML
+    assert 'data-testid="measurement-distance-range"' in DASHBOARD_HTML
     assert "/api/measurement/upload" in DASHBOARD_HTML
     assert "/api/measurement/remeasure" in DASHBOARD_HTML
-    assert "VALIDATED THREE-SOURCE" in DASHBOARD_HTML
-    assert "/api/measurement/refine" in DASHBOARD_HTML
-    assert 'data-testid="approve-mask"' in DASHBOARD_HTML
-    assert "/api/measurement/feedback" in DASHBOARD_HTML
+    assert "Detected mask" in DASHBOARD_HTML
+    assert "Size measurements" in DASHBOARD_HTML
+    assert "Training progress" not in DASHBOARD_HTML
+    assert "/api/measurement/refine" not in DASHBOARD_HTML
+    assert "/api/measurement/feedback" not in DASHBOARD_HTML
+
+
+def test_dashboard_defaults_to_port_3001() -> None:
+    assert build_parser().parse_args([]).port == 3001
 
 
 def write_results(path: Path) -> None:
