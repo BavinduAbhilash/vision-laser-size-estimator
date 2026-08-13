@@ -1,5 +1,11 @@
 # Model weights
 
+> [!IMPORTANT]
+> The repository's MIT License applies to original project source code, not to these model
+> checkpoints. `yolo-seg.pt`, `yoloe-26s-seg-pf.pt`, and `yolo26m-seg.pt` are distributed under
+> Ultralytics' AGPL-3.0 licensing terms. `sam2.1_t.pt` retains the Apache-2.0 terms of Meta's
+> Segment Anything 2 project. See [`../THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+
 The repository includes four runtime checkpoints with distinct roles:
 
 - `yolo-seg.pt` is this project's custom one-class model trained on 10,000 Open Images photos.
