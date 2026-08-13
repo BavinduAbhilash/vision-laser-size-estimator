@@ -584,6 +584,18 @@ src/size_estimator/
 tests/                      Deterministic unit, mock, serial, and simulation tests
 ```
 
+## Licensing
+
+The original source code in this repository is released under the MIT License. Model checkpoints
+and third-party dependencies retain their upstream licenses and are not covered by the repository's
+MIT License. In particular, the included Ultralytics checkpoints, including the custom checkpoint
+trained with Ultralytics, are distributed under Ultralytics' AGPL-3.0 terms; the SAM2 checkpoint is
+distributed under the Apache-2.0 terms used by Meta's Segment Anything 2 project.
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [models/README.md](models/README.md) for
+artifact provenance, checksums, and license links. Commercial users are responsible for confirming
+that their intended deployment complies with the applicable upstream terms.
+
 ## Future depth support
 
 A depth camera can supply a per-pixel depth plane through a new range interface and projection
