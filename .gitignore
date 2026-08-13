@@ -5,7 +5,6 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .coverage
-.env
 data/calibration/*
 !data/calibration/.gitkeep
 data/samples/*
@@ -39,3 +38,5 @@ models/*
 !models/sam2-box-refinement-test100.benchmark.json
 !models/sam2-box-refinement-test100-seed2027.benchmark.json
 !models/main-object-candidate-research.json
+config.bat
+node_modules
